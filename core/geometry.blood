@@ -1,0 +1,635 @@
+/// Turns an element into the strokes and triangles that draw it, once per `rev`.
+///
+/// A `Geo` is in the element's own coordinates, before its rotation. The renderer and the SVG
+/// writer both read it, so the screen and an export cannot disagree.
+namespace blooddraw.core
+
+/// A quadratic curve of constant width. A straight one has `line` set and ignores `cx, cy`.
+@derive(Copy, Eq, Show)
+pub struct Seg {
+    pub x0: f32
+    pub y0: f32
+    pub cx: f32
+    pub cy: f32
+    pub x1: f32
+    pub y1: f32
+    pub half_w: f32
+    pub line: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct Tri { pub a: Pt, pub b: Pt, pub c: Pt }
+
+pub struct Geo {
+    pub rev: u64 = 18446744073709551615
+    /// The outline's first pass, all that is drawn when the element is small on screen.
+    pub pass1: Vec<Seg> = []
+    /// The second pass of the double stroke.
+    pub pass2: Vec<Seg> = []
+    pub hatch1: Vec<Seg> = []
+    pub hatch2: Vec<Seg> = []
+    /// Solid background triangles, and the polygon they came from for the SVG writer.
+    pub fill: Vec<Tri> = []
+    pub fill_poly: Vec<Pt> = []
+    /// Filled arrowheads. An outline head is filled with the canvas color, others with the stroke.
+    pub heads: Vec<Tri> = []
+    pub heads_hollow: bool = false
+    pub dash_period: f32 = 0.0
+    pub dash_duty: f32 = 1.0
+    /// Everything drawn, in local coordinates before rotation.
+    pub ink: Aabb = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+}
+
+pub fn Geo.clear(mut g: Geo) {
+    g.pass1.clear()
+    g.pass2.clear()
+    g.hatch1.clear()
+    g.hatch2.clear()
+    g.fill.clear()
+    g.fill_poly.clear()
+    g.heads.clear()
+    g.heads_hollow = false
+    g.dash_period = 0.0
+    g.dash_duty = 1.0
+}
+
+priv const PROPORTIONAL_RADIUS: f64 = 0.25
+priv const ADAPTIVE_RADIUS: f64 = 32.0
+priv const ELBOW_RADIUS: f64 = 16.0
+/// Two ends of a path this close make it a loop, as in Excalidraw's `LINE_CONFIRM_THRESHOLD`.
+pub const LOOP_DIST: f64 = 8.0
+
+pub fn corner_radius(round: Roundness, side: f64) -> f64 {
+    match round {
+        .Sharp => 0.0
+        .Legacy | .Proportional => side * PROPORTIONAL_RADIUS
+        .Adaptive => if side <= ADAPTIVE_RADIUS / PROPORTIONAL_RADIUS { side * PROPORTIONAL_RADIUS } else { ADAPTIVE_RADIUS }
+    }
+}
+
+pub fn is_loop(pts: [Pt]) -> bool { pts.len >= 3 && pts[0].dist(pts[pts.len - 1]) <= LOOP_DIST }
+
+/// Small shapes get less jitter, as in Excalidraw's `adjustRoughness`.
+pub fn adjusted_roughness(e: Element) -> f64 {
+    let hi = std.f64.max(e.w.abs(), e.h.abs())
+    let lo = std.f64.min(e.w.abs(), e.h.abs())
+    let roomy = lo >= 20.0 && hi >= 50.0
+    let round_enough = lo >= 15.0 && !(e.round is .Sharp) && (e.kind is .Rect | .Diamond | .Line)
+    let long_line = e.kind.is_linear() && hi >= 50.0
+    if roomy || round_enough || long_line { return e.roughness }
+    std.f64.min(e.roughness / (if hi < 10.0 { 3.0 } else { 2.0 }), 2.5)
+}
+
+pub fn rough_options(e: Element, continuous: bool) -> RoughOptions {
+    RoughOptions {
+        roughness: adjusted_roughness(e)
+        single_stroke: !(e.stroke_style is .Solid)
+        preserve_vertices: continuous || e.roughness < 2.0
+        hachure_gap: e.stroke_width * 4.0
+        curve_fitting: if e.kind is .Ellipse { 1.0 } else { 0.95 }
+    }
+}
+
+/// The width the outline is drawn at. Broken strokes are a little wider to match solid ones.
+pub fn outline_width(e: Element) -> f64 { if e.stroke_style is .Solid { e.stroke_width } else { e.stroke_width + 0.5 } }
+
+pub fn has_fill(e: Element) -> bool {
+    if e.bg.is_clear() { return false }
+    match e.kind {
+        .Rect | .Diamond | .Ellipse => true
+        .Line | .Freedraw => is_loop(e.points)
+        _ => false
+    }
+}
+
+/// Rebuilds `g` from `e`.
+pub fn Geo.build(mut g: Geo, e: Element) {
+    g.clear()
+    g.rev = e.rev
+    match e.stroke_style {
+        .Solid => {}
+        .Dashed => {
+            g.dash_period = (16.0 + e.stroke_width).to_f32()
+            g.dash_duty = (8.0 / (16.0 + e.stroke_width)).to_f32()
+        }
+        .Dotted => {
+            // A dot is as long as the stroke is wide, so the round caps make it round.
+            g.dash_period = (7.5 + e.stroke_width).to_f32()
+            g.dash_duty = (1.5 / (7.5 + e.stroke_width)).to_f32()
+        }
+    }
+    match e.kind {
+        .Rect => if e.round is .Sharp { build_polygon(mut g, e, rect_corners(e)) } else { build_round_rect(mut g, e) }
+        .Diamond => if e.round is .Sharp { build_polygon(mut g, e, diamond_corners(e)) } else { build_round_diamond(mut g, e) }
+        .Ellipse => build_ellipse(mut g, e)
+        .Line | .Arrow => build_linear(mut g, e)
+        .Freedraw => build_freedraw(mut g, e)
+        .Text | .Other => {}
+    }
+    g.ink = ink_box(g, e)
+}
+
+priv fn seg_box(mut b: Aabb, segs: Vec<Seg>) {
+    for s in segs {
+        let r = s.half_w.to_f64()
+        let lo = Pt.new(std.f64.min(s.x0.to_f64(), s.x1.to_f64()), std.f64.min(s.y0.to_f64(), s.y1.to_f64()))
+        let hi = Pt.new(std.f64.max(s.x0.to_f64(), s.x1.to_f64()), std.f64.max(s.y0.to_f64(), s.y1.to_f64()))
+        if !s.line {
+            // The curve stays inside its control hull.
+            lo = Pt.new(std.f64.min(lo.x, s.cx.to_f64()), std.f64.min(lo.y, s.cy.to_f64()))
+            hi = Pt.new(std.f64.max(hi.x, s.cx.to_f64()), std.f64.max(hi.y, s.cy.to_f64()))
+        }
+        b = b.join(Aabb { x0: lo.x - r, y0: lo.y - r, x1: hi.x + r, y1: hi.y + r })
+    }
+}
+
+priv fn ink_box(g: Geo, e: Element) -> Aabb {
+    let b = e.local_box()
+    seg_box(mut b, g.pass1)
+    seg_box(mut b, g.pass2)
+    seg_box(mut b, g.hatch1)
+    for p in g.fill_poly { b = b.include(p) }
+    b
+}
+
+pub fn rect_corners(e: Element) -> [Pt; 4] {
+    [Pt.new(0.0, 0.0), Pt.new(e.w, 0.0), Pt.new(e.w, e.h), Pt.new(0.0, e.h)]
+}
+
+/// Excalidraw's `getDiamondPoints`, its `+ 1` included, so the jitter lands in the same place.
+pub fn diamond_corners(e: Element) -> [Pt; 4] {
+    let mx = std.f64.floor(e.w / 2.0) + 1.0
+    let my = std.f64.floor(e.h / 2.0) + 1.0
+    [Pt.new(mx, 0.0), Pt.new(e.w, my), Pt.new(mx, e.h), Pt.new(0.0, my)]
+}
+
+priv fn build_polygon(mut g: Geo, e: Element, corners: [Pt; 4]) {
+    let r = Rough.new(rough_options(e, false), e.seed)
+    let ops: Vec<Op> = []
+    r.linear_path(corners, true, mut ops)
+    if has_fill(e) {
+        if e.fill is .Solid {
+            let poly: Vec<Pt> = []
+            r.solid_polygon(corners, mut poly)
+            set_fill(mut g, move poly)
+        } else {
+            add_hatch(mut g, e, mut r, corners)
+        }
+    }
+    add_outline(mut g, e, ops, outline_width(e))
+}
+
+priv fn quad_step(from: Pt, ctrl: Pt, to: Pt) -> Op {
+    let k = 2.0 / 3.0
+    .Curve {
+        c1: Pt { x: from.x + k * (ctrl.x - from.x), y: from.y + k * (ctrl.y - from.y) }
+        c2: Pt { x: to.x + k * (ctrl.x - to.x), y: to.y + k * (ctrl.y - to.y) }
+        p: to
+    }
+}
+
+/// The clean outline of a rounded rectangle, in the order Excalidraw writes its path.
+priv fn round_rect_steps(e: Element, mut steps: Vec<Op>) -> Pt {
+    let r = corner_radius(e.round, std.f64.min(e.w, e.h))
+    let w = e.w
+    let h = e.h
+    steps.push(.Line { p: Pt.new(w - r, 0.0) })
+    steps.push(quad_step(Pt.new(w - r, 0.0), Pt.new(w, 0.0), Pt.new(w, r)))
+    steps.push(.Line { p: Pt.new(w, h - r) })
+    steps.push(quad_step(Pt.new(w, h - r), Pt.new(w, h), Pt.new(w - r, h)))
+    steps.push(.Line { p: Pt.new(r, h) })
+    steps.push(quad_step(Pt.new(r, h), Pt.new(0.0, h), Pt.new(0.0, h - r)))
+    steps.push(.Line { p: Pt.new(0.0, r) })
+    steps.push(quad_step(Pt.new(0.0, r), Pt.new(0.0, 0.0), Pt.new(r, 0.0)))
+    Pt.new(r, 0.0)
+}
+
+priv fn build_round_rect(mut g: Geo, e: Element) {
+    let steps: Vec<Op> = []
+    let start = round_rect_steps(e, mut steps)
+    build_path(mut g, e, start, steps)
+}
+
+priv fn build_round_diamond(mut g: Geo, e: Element) {
+    let c = diamond_corners(e)
+    let top = c[0]
+    let right = c[1]
+    let bottom = c[2]
+    let left = c[3]
+    let v = corner_radius(e.round, (top.x - left.x).abs())
+    let h = corner_radius(e.round, (right.y - top.y).abs())
+    let steps: Vec<Op> = []
+    let start = Pt.new(top.x + v, top.y + h)
+    steps.push(.Line { p: Pt.new(right.x - v, right.y - h) })
+    steps.push(.Curve { c1: right, c2: right, p: Pt.new(right.x - v, right.y + h) })
+    steps.push(.Line { p: Pt.new(bottom.x + v, bottom.y - h) })
+    steps.push(.Curve { c1: bottom, c2: bottom, p: Pt.new(bottom.x - v, bottom.y - h) })
+    steps.push(.Line { p: Pt.new(left.x + v, left.y + h) })
+    steps.push(.Curve { c1: left, c2: left, p: Pt.new(left.x + v, left.y - h) })
+    steps.push(.Line { p: Pt.new(top.x - v, top.y + h) })
+    steps.push(.Curve { c1: top, c2: top, p: start })
+    build_path(mut g, e, start, steps)
+}
+
+/// A closed clean path drawn by hand, with its fill.
+priv fn build_path(mut g: Geo, e: Element, start: Pt, steps: Vec<Op>) {
+    let r = Rough.new(rough_options(e, true), e.seed)
+    let ops: Vec<Op> = []
+    r.path(start, steps, mut ops)
+    if has_fill(e) {
+        if e.fill is .Solid {
+            // Rough.js redraws the path once, a little rougher, from the same random stream.
+            let base = r.o
+            r.o.single_stroke = true
+            if base.roughness > 0.0 { r.o.roughness = base.roughness + 0.8 }
+            let redraw: Vec<Op> = []
+            r.path(start, steps, mut redraw)
+            let poly: Vec<Pt> = []
+            flatten(redraw, mut poly)
+            set_fill(mut g, move poly)
+        } else {
+            let clean: Vec<Op> = [.Move { p: start }]
+            for s in steps { clean.push(s) }
+            let poly: Vec<Pt> = []
+            flatten(clean, mut poly)
+            add_hatch(mut g, e, mut r, poly)
+        }
+    }
+    add_outline(mut g, e, ops, outline_width(e))
+}
+
+priv fn build_ellipse(mut g: Geo, e: Element) {
+    let r = Rough.new(rough_options(e, false), e.seed)
+    let params = r.ellipse_params(e.w, e.h)
+    let c = Pt.new(e.w / 2.0, e.h / 2.0)
+    let ops: Vec<Op> = []
+    let core: Vec<Pt> = []
+    r.ellipse(c, params, mut ops, mut core)
+    if has_fill(e) {
+        if e.fill is .Solid {
+            let redraw: Vec<Op> = []
+            let unused: Vec<Pt> = []
+            r.ellipse(c, params, mut redraw, mut unused)
+            let poly: Vec<Pt> = []
+            // The first pass is one closed ring; the second would wind over it.
+            flatten(first_run(redraw), mut poly)
+            set_fill(mut g, move poly)
+        } else {
+            add_hatch(mut g, e, mut r, core)
+        }
+    }
+    add_outline(mut g, e, ops, outline_width(e))
+}
+
+priv fn first_run(ops: Vec<Op>) -> Vec<Op> {
+    let out: Vec<Op> = []
+    for op in ops {
+        if op is .Move && out.len() > 0 { break }
+        out.push(op)
+    }
+    out
+}
+
+/// The clean, smooth path through `pts` that Rough.js would jitter.
+pub fn smooth_steps(pts: [Pt], mut out: Vec<Op>) {
+    let r = Rough.new(RoughOptions { roughness: 0.0, single_stroke: true, preserve_vertices: true }, 1)
+    r.curve(pts, mut out)
+}
+
+/// An elbow arrow's corners, rounded.
+priv fn elbow_steps(pts: [Pt], mut steps: Vec<Op>) -> Pt {
+    let at = pts[0]
+    for i in 1..pts.len - 1 {
+        let a = pts[i - 1]
+        let p = pts[i]
+        let b = pts[i + 1]
+        let da = p.dist(a)
+        let db = p.dist(b)
+        let r = std.f64.min(ELBOW_RADIUS, std.f64.min(da, db) / 2.0)
+        if r > 0.0 {
+            let enter = Pt.new(p.x + (a.x - p.x) * r / da, p.y + (a.y - p.y) * r / da)
+            let leave = Pt.new(p.x + (b.x - p.x) * r / db, p.y + (b.y - p.y) * r / db)
+            steps.push(.Line { p: enter })
+            steps.push(quad_step(enter, p, leave))
+            at = leave
+        }
+    }
+    let last = pts[pts.len - 1]
+    if at.dist(last) > 0.0 || steps.len() == 0 { steps.push(.Line { p: last }) }
+    pts[0]
+}
+
+priv fn build_linear(mut g: Geo, e: Element) {
+    if e.points.len() < 2 { return }
+    let ops: Vec<Op> = []
+    if e.elbowed {
+        let r = Rough.new(rough_options(e, true), e.seed)
+        let steps: Vec<Op> = []
+        let start = elbow_steps(e.points, mut steps)
+        r.path(start, steps, mut ops)
+    } else {
+        let r = Rough.new(rough_options(e, false), e.seed)
+        let filled = has_fill(e)
+        let smooth = !(e.round is .Sharp)
+        if smooth { r.curve(e.points, mut ops) } else { r.linear_path(e.points, filled, mut ops) }
+        if filled {
+            let clean: Vec<Pt> = []
+            if smooth {
+                let steps: Vec<Op> = []
+                smooth_steps(e.points, mut steps)
+                flatten(steps, mut clean)
+            } else {
+                clean = e.points.clone()
+            }
+            if e.fill is .Solid {
+                set_fill(mut g, move clean)
+            } else {
+                add_hatch(mut g, e, mut r, clean)
+            }
+        }
+    }
+    add_outline(mut g, e, ops, outline_width(e))
+    if e.kind is .Arrow {
+        add_head(mut g, e, ops, e.start_head, true)
+        add_head(mut g, e, ops, e.end_head, false)
+    }
+}
+
+pub fn head_size(h: Arrowhead) -> f64 {
+    match h {
+        .Arrow => 25.0
+        .Diamond | .DiamondOutline => 12.0
+        _ => 15.0
+    }
+}
+
+/// Excalidraw's `getArrowheadPoints`: the head points along the drawn curve, not the ideal one.
+priv fn add_head(mut g: Geo, e: Element, ops: Vec<Op>, head: Arrowhead, at_start: bool) {
+    if head is .None | .Other { return }
+    let n = ops.len()
+    if n < 2 { return }
+    let ix = if at_start { 1 } else { n - 1 }
+    let .Curve { c1, c2, p } = ops[ix] else { return }
+    let from = match ops[ix - 1] {
+        .Move { p: q } => q
+        .Curve { p: q, .. } => q
+        .Line { p: q } => q
+    }
+    let tip = if at_start { from } else { p }
+    let t: f64 = 0.3
+    let u: f64 = 0.7
+    let bx = u * u * u * p.x + 3.0 * t * u * u * c2.x + 3.0 * t * t * u * c1.x + from.x * t * t * t
+    let by = u * u * u * p.y + 3.0 * t * u * u * c2.y + 3.0 * t * t * u * c1.y + from.y * t * t * t
+    let d = std.f64.hypot(tip.x - bx, tip.y - by)
+    if !(d > 0.0) { return }
+    let nx = (tip.x - bx) / d
+    let ny = (tip.y - by) / d
+    let pn = e.points.len()
+    let last_len = if at_start { e.points[0].dist(e.points[1]) } else { e.points[pn - 1].dist(e.points[pn - 2]) }
+    let k = if head is .Diamond | .DiamondOutline { 0.25 } else { 0.5 }
+    let size = std.f64.min(head_size(head), last_len * k)
+    let base = Pt.new(tip.x - nx * size, tip.y - ny * size)
+    let o = rough_options(e, false)
+    let half = outline_width(e)
+    let deg = std.f64.PI / 180.0
+    match head {
+        .Circle | .CircleOutline => {
+            let dia = size + e.stroke_width - 2.0
+            if !(dia > 0.0) { return }
+            let r = Rough.new(RoughOptions { roughness: std.f64.min(0.5, o.roughness), single_stroke: true, ..o }, e.seed)
+            let params = r.ellipse_params(dia, dia)
+            let ring: Vec<Op> = []
+            let core: Vec<Pt> = []
+            r.ellipse(tip, params, mut ring, mut core)
+            fill_head(mut g, ring, head is .CircleOutline)
+            push_ops(ring, half, mut g.pass1, mut g.pass2, false)
+        }
+        .Triangle | .TriangleOutline | .Diamond | .DiamondOutline => {
+            let r = Rough.new(RoughOptions { roughness: std.f64.min(1.0, o.roughness), single_stroke: true, preserve_vertices: true, ..o }, e.seed)
+            let l = base.rotate(tip, -25.0 * deg)
+            let q = base.rotate(tip, 25.0 * deg)
+            let ring: Vec<Op> = []
+            if head is .Triangle | .TriangleOutline {
+                r.linear_path([tip, l, q], true, mut ring)
+            } else {
+                r.linear_path([tip, l, Pt.new(tip.x - nx * size * 2.0, tip.y - ny * size * 2.0), q], true, mut ring)
+            }
+            fill_head(mut g, ring, head is .TriangleOutline | .DiamondOutline)
+            push_ops(ring, half, mut g.pass1, mut g.pass2, false)
+        }
+        _ => {
+            let a = if head is .Bar { 90.0 } else { 20.0 }
+            let lo = RoughOptions { roughness: std.f64.min(1.0, o.roughness), ..o }
+            let barbs: Vec<Op> = []
+            // Rough.js starts a fresh random stream for each line.
+            let r1 = Rough.new(lo, e.seed)
+            r1.line(base.rotate(tip, -a * deg), tip, mut barbs)
+            let r2 = Rough.new(lo, e.seed)
+            r2.line(base.rotate(tip, a * deg), tip, mut barbs)
+            push_ops(barbs, half, mut g.pass1, mut g.pass2, !lo.single_stroke)
+        }
+    }
+}
+
+priv fn fill_head(mut g: Geo, ring: Vec<Op>, hollow: bool) {
+    let poly: Vec<Pt> = []
+    flatten(ring, mut poly)
+    triangulate(poly, mut g.heads)
+    if hollow { g.heads_hollow = true }
+}
+
+priv fn set_fill(mut g: Geo, move poly: Vec<Pt>) {
+    triangulate(poly, mut g.fill)
+    g.fill_poly = move poly
+}
+
+priv fn add_hatch(mut g: Geo, e: Element, mut r: Rough, poly: [Pt]) {
+    let ops: Vec<Op> = []
+    r.hachure(poly, e.fill is .CrossHatch, mut ops)
+    push_ops(ops, e.stroke_width / 2.0, mut g.hatch1, mut g.hatch2, true)
+}
+
+priv fn add_outline(mut g: Geo, e: Element, ops: Vec<Op>, width: f64) {
+    push_ops(ops, width, mut g.pass1, mut g.pass2, e.stroke_style is .Solid)
+}
+
+/// Lowers `ops` to quadratic segments. Every other run is the second pass when `double` is set.
+priv fn push_ops(ops: Vec<Op>, width: f64, mut first: Vec<Seg>, mut second: Vec<Seg>, double: bool) {
+    let hw = (width * 0.5).to_f32()
+    let at = Pt.new(0.0, 0.0)
+    let run: u64 = 0
+    for op in ops {
+        match op {
+            .Move { p } => {
+                run += 1
+                at = p
+            }
+            .Line { p } => {
+                let s = line_seg(at, p, hw)
+                if double && run % 2 == 0 { second.push(s) } else { first.push(s) }
+                at = p
+            }
+            .Curve { c1, c2, p } => {
+                if double && run % 2 == 0 { push_cubic(at, c1, c2, p, hw, mut second) }
+                else { push_cubic(at, c1, c2, p, hw, mut first) }
+                at = p
+            }
+        }
+    }
+}
+
+pub fn line_seg(a: Pt, b: Pt, half_w: f32) -> Seg {
+    Seg {
+        x0: a.x.to_f32()
+        y0: a.y.to_f32()
+        cx: ((a.x + b.x) * 0.5).to_f32()
+        cy: ((a.y + b.y) * 0.5).to_f32()
+        x1: b.x.to_f32()
+        y1: b.y.to_f32()
+        half_w
+        line: true
+    }
+}
+
+priv fn cubic_at(a: Pt, b: Pt, c: Pt, d: Pt, t: f64) -> Pt {
+    let u = 1.0 - t
+    let k0 = u * u * u
+    let k1 = 3.0 * u * u * t
+    let k2 = 3.0 * u * t * t
+    let k3 = t * t * t
+    Pt { x: k0 * a.x + k1 * b.x + k2 * c.x + k3 * d.x, y: k0 * a.y + k1 * b.y + k2 * c.y + k3 * d.y }
+}
+
+priv fn cubic_tangent(a: Pt, b: Pt, c: Pt, d: Pt, t: f64) -> Pt {
+    let u = 1.0 - t
+    let k0 = 3.0 * u * u
+    let k1 = 6.0 * u * t
+    let k2 = 3.0 * t * t
+    Pt { x: k0 * (b.x - a.x) + k1 * (c.x - b.x) + k2 * (d.x - c.x), y: k0 * (b.y - a.y) + k1 * (c.y - b.y) + k2 * (d.y - c.y) }
+}
+
+/// A cubic as quadratics, off by at most a quarter unit. One quadratic is off by
+/// `sqrt(3)/36 * |d - 3c + 3b - a|`, and `n` equal pieces by that over `n^3`.
+priv fn push_cubic(a: Pt, b: Pt, c: Pt, d: Pt, half_w: f32, mut out: Vec<Seg>) {
+    let ex = d.x - 3.0 * c.x + 3.0 * b.x - a.x
+    let ey = d.y - 3.0 * c.y + 3.0 * b.y - a.y
+    let err = std.f64.hypot(ex, ey) * 0.0481125
+    let n = std.f64.clamp(std.f64.ceil(std.f64.cbrt(err * 4.0)), 1.0, 8.0).to_u64()
+    let h = 1.0 / n.to_f64()
+    for i in 0..n {
+        let t0 = i.to_f64() * h
+        let t1 = t0 + h
+        let p = cubic_at(a, b, c, d, t0)
+        let q = cubic_at(a, b, c, d, t1)
+        let v = cubic_tangent(a, b, c, d, t0)
+        let w = cubic_tangent(a, b, c, d, t1)
+        // The mean of the two one-sided controls, exact when the cubic is a raised quadratic.
+        let cx = (p.x + q.x) * 0.5 + (v.x - w.x) * h * 0.25
+        let cy = (p.y + q.y) * 0.5 + (v.y - w.y) * h * 0.25
+        out.push(Seg { x0: p.x.to_f32(), y0: p.y.to_f32(), cx: cx.to_f32(), cy: cy.to_f32(), x1: q.x.to_f32(), y1: q.y.to_f32(), half_w, line: false })
+    }
+}
+
+/// The points along `ops`, ignoring every `Move` after the first.
+pub fn flatten(ops: [Op], mut out: Vec<Pt>) {
+    let at = Pt.new(0.0, 0.0)
+    for i in 0..ops.len {
+        match ops[i] {
+            .Move { p } => if out.len() == 0 {
+                out.push(p)
+                at = p
+            }
+            .Line { p } => {
+                out.push(p)
+                at = p
+            }
+            .Curve { c1, c2, p } => {
+                let reach = at.dist(c1) + c1.dist(c2) + c2.dist(p)
+                let sag = reach - at.dist(p)
+                let n = std.f64.clamp(std.f64.ceil(std.f64.sqrt(std.f64.max(sag, 0.0)) * 2.0), 1.0, 24.0).to_u64()
+                for k in 1..=n { out.push(cubic_at(at, c1, c2, p, k.to_f64() / n.to_f64())) }
+                at = p
+            }
+        }
+    }
+}
+
+priv fn cross3(a: Pt, b: Pt, c: Pt) -> f64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// Ear clipping. A polygon that crosses itself still ends, with its odd corners filled roughly.
+pub fn triangulate(poly: [Pt], mut out: Vec<Tri>) {
+    let pts: Vec<Pt> = []
+    for p in poly {
+        if pts.len() == 0 || pts[pts.len() - 1].dist(p) > 0.000001 { pts.push(p) }
+    }
+    while pts.len() > 1 && pts[0].dist(pts[pts.len() - 1]) <= 0.000001 { pts.truncate(pts.len() - 1) }
+    let n = pts.len()
+    if n < 3 { return }
+    let area: f64 = 0.0
+    let left = false
+    let right = false
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        let c = pts[(i + 2) % n]
+        area += a.x * b.y - b.x * a.y
+        let k = cross3(a, b, c)
+        if k > 0.0 { left = true }
+        if k < 0.0 { right = true }
+    }
+    if !(left && right) && winds_once(pts) {
+        for i in 1..n - 1 { out.push(Tri { a: pts[0], b: pts[i], c: pts[i + 1] }) }
+        return
+    }
+    let sign: f64 = if area >= 0.0 { 1.0 } else { -1.0 }
+    let ring: Vec<u64> = []
+    for i in 0..n { ring.push(i) }
+    let at: u64 = 0
+    let misses: u64 = 0
+    while ring.len() > 3 {
+        let m = ring.len()
+        let ia = ring[(at + m - 1) % m]
+        let ib = ring[at % m]
+        let ic = ring[(at + 1) % m]
+        let a = pts[ia]
+        let b = pts[ib]
+        let c = pts[ic]
+        let ear = cross3(a, b, c) * sign > 0.0 && no_point_inside(pts, ring, ia, ib, ic, sign)
+        if ear || misses >= m {
+            if ear || cross3(a, b, c) * sign > 0.0 { out.push(Tri { a, b, c }) }
+            let _ = ring.remove(at % m) ?? 0
+            misses = 0
+            at = if at % m == 0 { 0 } else { at % m - 1 }
+        } else {
+            at = (at + 1) % m
+            misses += 1
+        }
+    }
+    out.push(Tri { a: pts[ring[0]], b: pts[ring[1]], c: pts[ring[2]] })
+}
+
+/// Whether the edge directions turn through one full circle, so an all-left polygon is convex
+/// and not a spiral.
+priv fn winds_once(pts: Vec<Pt>) -> bool {
+    let n = pts.len()
+    let total: f64 = 0.0
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        let c = pts[(i + 2) % n]
+        total += std.f64.atan2(cross3(a, b, c), (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y))
+    }
+    total.abs() < std.f64.PI * 3.0
+}
+
+priv fn no_point_inside(pts: Vec<Pt>, ring: Vec<u64>, ia: u64, ib: u64, ic: u64, sign: f64) -> bool {
+    let a = pts[ia]
+    let b = pts[ib]
+    let c = pts[ic]
+    for k in ring {
+        if k == ia || k == ib || k == ic { continue }
+        let p = pts[k]
+        if cross3(a, b, p) * sign >= 0.0 && cross3(b, c, p) * sign >= 0.0 && cross3(c, a, p) * sign >= 0.0 { return false }
+    }
+    true
+}

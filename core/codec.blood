@@ -1,0 +1,540 @@
+/// Reads and writes `.excalidraw` JSON.
+///
+/// Fields this app does not model keep their exact source text in `Element.extra` and `Doc.root`,
+/// so a file from a newer Excalidraw survives an edit here.
+namespace blooddraw.core
+
+@derive(Eq, Show)
+pub enum LoadError { NotJson { why: str }, NotExcalidraw }
+
+priv fn raw(n: std.json.DocNode) -> str { std.text.from_utf8_lossy(n.raw_bytes()) }
+
+priv fn items(n: std.json.DocNode) -> Vec<std.json.DocNode> from { n } {
+    let out: Vec<std.json.DocNode> = []
+    let it = n.elems()
+    while it.next(n) is .Some(c) { out.push(c) }
+    out
+}
+
+priv fn fields(n: std.json.DocNode) -> Vec<std.json.DocField> from { n } {
+    let out: Vec<std.json.DocField> = []
+    let it = n.fields()
+    while it.next(n) is .Some(f) { out.push(f) }
+    out
+}
+
+priv fn num(n: std.json.DocNode, d: f64) -> f64 {
+    let v = n.as_f64() ?? d
+    if std.f64.is_finite(v) { v } else { d }
+}
+
+priv fn head_of(n: std.json.DocNode) -> Arrowhead {
+    let .Some(s) = n.as_str() else { return .None }
+    match s {
+        "arrow" => .Arrow
+        "bar" => .Bar
+        "circle" | "dot" => .Circle
+        "circle_outline" => .CircleOutline
+        "triangle" => .Triangle
+        "triangle_outline" => .TriangleOutline
+        "diamond" => .Diamond
+        "diamond_outline" => .DiamondOutline
+        _ => .Other
+    }
+}
+
+priv fn head_name(h: Arrowhead) -> str {
+    match h {
+        .Arrow => "arrow"
+        .Bar => "bar"
+        .Circle => "circle"
+        .CircleOutline => "circle_outline"
+        .Triangle => "triangle"
+        .TriangleOutline => "triangle_outline"
+        .Diamond => "diamond"
+        .DiamondOutline => "diamond_outline"
+        .None | .Other => ""
+    }
+}
+
+priv fn binding_of(n: std.json.DocNode) -> Option<Binding> {
+    if !n.is_object() { return .None }
+    let b = Binding { id: "" }
+    for f in fields(n) {
+        if f.key_eq("elementId") { b.id = f.value.as_str() ?? "" } else { add_pair(mut b.rest, f.key_str(), raw(f.value)) }
+    }
+    if b.id == "" { .None } else { .Some(b) }
+}
+
+priv fn add_pair(mut out: str, key: str, value: str) {
+    if out.len() > 0 { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(value)
+}
+
+priv fn kind_of(s: str) -> Kind {
+    match s {
+        "rectangle" => .Rect
+        "diamond" => .Diamond
+        "ellipse" => .Ellipse
+        "line" => .Line
+        "arrow" => .Arrow
+        "freedraw" => .Freedraw
+        "text" => .Text
+        _ => .Other
+    }
+}
+
+pub fn type_name(e: Element) -> str {
+    match e.kind {
+        .Rect => "rectangle"
+        .Diamond => "diamond"
+        .Ellipse => "ellipse"
+        .Line => "line"
+        .Arrow => "arrow"
+        .Freedraw => "freedraw"
+        .Text => "text"
+        .Other => e.other_type.clone()
+    }
+}
+
+priv fn color_or(n: std.json.DocNode, d: Color) -> Option<Color> {
+    let .Some(s) = n.as_str() else { return .Some(d) }
+    Color.parse(s)
+}
+
+/// Reads one element. A field whose value this app cannot hold goes to `extra` as it is, and the
+/// writer leaves its own version of that field out.
+priv fn read_element(n: std.json.DocNode) -> Option<Element> {
+    if !n.is_object() { return .None }
+    let e = Element { id: "", kind: .Other }
+    let has_original = false
+    for f in fields(n) {
+        let v = f.value
+        let key = f.key_str()
+        match key {
+            "id" => e.id = v.as_str() ?? ""
+            "type" => {
+                let t = v.as_str() ?? ""
+                e.kind = kind_of(t)
+                if e.kind is .Other { e.other_type = t }
+            }
+            "x" => e.x = num(v, 0.0)
+            "y" => e.y = num(v, 0.0)
+            "width" => e.w = num(v, 0.0)
+            "height" => e.h = num(v, 0.0)
+            "angle" => e.angle = num(v, 0.0)
+            "strokeColor" => match color_or(v, e.stroke) {
+                .Some(c) => e.stroke = c
+                .None => add_pair(mut e.extra, key, raw(v))
+            }
+            "backgroundColor" => match color_or(v, e.bg) {
+                .Some(c) => e.bg = c
+                .None => add_pair(mut e.extra, key, raw(v))
+            }
+            "fillStyle" => match v.as_str() ?? "solid" {
+                "solid" => e.fill = .Solid
+                "hachure" => e.fill = .Hachure
+                "cross-hatch" => e.fill = .CrossHatch
+                "zigzag" => e.fill = .Zigzag
+                _ => add_pair(mut e.extra, key, raw(v))
+            }
+            "strokeWidth" => e.stroke_width = num(v, 2.0)
+            "strokeStyle" => match v.as_str() ?? "solid" {
+                "dashed" => e.stroke_style = .Dashed
+                "dotted" => e.stroke_style = .Dotted
+                _ => e.stroke_style = .Solid
+            }
+            "roughness" => e.roughness = num(v, 1.0)
+            "opacity" => e.opacity = num(v, 100.0)
+            "groupIds" => for g in items(v) {
+                if g.as_str() is .Some(s) { e.groups.push(s) }
+            }
+            "roundness" => {
+                e.round = .Sharp
+                if v.get("type") is .Some(t) {
+                    e.round = match t.as_u64() ?? 0 {
+                        1 => .Legacy
+                        2 => .Proportional
+                        _ => .Adaptive
+                    }
+                }
+                if v.len() > 1 { add_pair(mut e.extra, key, raw(v)) }
+            }
+            "seed" => e.seed = (v.as_i64() ?? 1).to_u32()
+            "version" => e.version = v.as_u64() ?? 1
+            "isDeleted" => e.deleted = v.as_bool() ?? false
+            "locked" => e.locked = v.as_bool() ?? false
+            "boundElements" => for b in items(v) {
+                if b.get("id") is .Some(id) {
+                    if id.as_str() is .Some(s) { e.bound.push(s) }
+                }
+            }
+            "points" => for p in items(v) {
+                let x = if p.at(0) is .Some(a) { num(a, 0.0) } else { 0.0 }
+                let y = if p.at(1) is .Some(a) { num(a, 0.0) } else { 0.0 }
+                e.points.push(Pt { x, y })
+            }
+            "pressures" => for p in items(v) { e.pressures.push(num(p, 0.5)) }
+            "strokeOptions" => {
+                if v.get("streamline") is .Some(k) { e.follow = 0.15 + (1.0 - std.f64.clamp(num(k, 0.5), 0.0, 1.0)) * 0.85 }
+                add_pair(mut e.extra, key, raw(v))
+            }
+            "simulatePressure" => e.simulate_pressure = v.as_bool() ?? true
+            "startBinding" => e.start_bind = binding_of(v)
+            "endBinding" => e.end_bind = binding_of(v)
+            "startArrowhead" => {
+                e.start_head = head_of(v)
+                if e.start_head is .Other { add_pair(mut e.extra, key, raw(v)) }
+            }
+            "endArrowhead" => {
+                e.end_head = head_of(v)
+                if e.end_head is .Other { add_pair(mut e.extra, key, raw(v)) }
+            }
+            "elbowed" => e.elbowed = v.as_bool() ?? false
+            "text" => e.text = v.as_str() ?? ""
+            "originalText" => {
+                e.original = v.as_str() ?? ""
+                has_original = v.is_str()
+            }
+            "autoResize" => e.auto_resize = v.as_bool() ?? true
+            "fontSize" => e.font_size = num(v, 20.0)
+            "fontFamily" => e.font_family = v.as_u64() ?? 5
+            "textAlign" => e.align = match v.as_str() ?? "left" {
+                "center" => .Center
+                "right" => .Right
+                _ => .Left
+            }
+            "verticalAlign" => e.valign = match v.as_str() ?? "top" {
+                "middle" => .Middle
+                "bottom" => .Bottom
+                _ => .Top
+            }
+            "containerId" => e.container = v.as_str() ?? ""
+            "lineHeight" => e.line_height = num(v, 1.25)
+            _ => add_pair(mut e.extra, key, raw(v))
+        }
+    }
+    if !has_original { e.original = e.text.clone() }
+    if !(e.font_size > 0.0) { e.font_size = 20.0 }
+    if !(e.line_height > 0.0) { e.line_height = 1.25 }
+    e.stroke_width = std.f64.clamp(e.stroke_width, 0.0, 200.0)
+    e.roughness = std.f64.clamp(e.roughness, 0.0, 10.0)
+    e.opacity = std.f64.clamp(e.opacity, 0.0, 100.0)
+    if e.kind.has_points() && e.points.len() == 0 { return .None }
+    if e.id == "" || e.deleted { return .None }
+    .Some(e)
+}
+
+priv fn read_elements(n: std.json.DocNode) -> Vec<Element> {
+    let out: Vec<Element> = []
+    let seen: Map<str, bool> = Map.new()
+    for c in items(n) {
+        if read_element(c) is .Some(e) {
+            if seen.contains_str(e.id) { continue }
+            seen.insert(e.id.clone(), true)
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// Reads a whole file. `seed` starts the id generator for new elements.
+pub fn load(text: str, seed: u32) -> Doc fails { LoadError } {
+    let json = std.json.Doc.parse(text) catch { e => fail .NotJson { why: "${e}" } }
+    let root = json.root()
+    if !root.is_object() { fail .NotExcalidraw }
+    let els: Vec<Element> = []
+    let kept: Vec<(str, str)> = []
+    let bg = Color { r: 255, g: 255, b: 255 }
+    let found = false
+    for f in fields(root) {
+        if f.key_eq("elements") && f.value.is_array() {
+            els = read_elements(f.value)
+            found = true
+            continue
+        }
+        if f.key_eq("appState") {
+            if f.value.get("viewBackgroundColor") is .Some(c) {
+                let v = Color.parse(c.as_str() ?? "") ?? bg
+                if !v.is_clear() { bg = v }
+            }
+        }
+        kept.push((f.key_str(), raw(f.value)))
+    }
+    if !found { fail .NotExcalidraw }
+    let d = Doc.of(move els, seed)
+    d.bg = bg
+    d.root = move kept
+    d
+}
+
+/// The elements in pasted text, from this app or from excalidraw.com. Empty for any other text.
+pub fn read_clipboard(text: str) -> Vec<Element> {
+    let json = std.json.Doc.parse(text) catch { _ => return [] }
+    let root = json.root()
+    if !root.is_object() { return [] }
+    let .Some(kind) = root.get("type") else { return [] }
+    let name = kind.as_str() ?? ""
+    if name != "excalidraw/clipboard" && name != "excalidraw" { return [] }
+    let .Some(list) = root.get("elements") else { return [] }
+    read_elements(list)
+}
+
+/// A number the way JavaScript writes it, so whole numbers have no `.0`.
+pub fn js_num(v: f64) -> str {
+    if !std.f64.is_finite(v) { return "0" }
+    if v == std.f64.trunc(v) && v.abs() < 9007199254740992.0 { return "${v.to_i64()}" }
+    "$v"
+}
+
+struct Fields { out: str, first: bool }
+
+priv fn Fields.key(mut w: Fields, key: str) {
+    w.out.push(if w.first { "\n      \"" } else { ",\n      \"" })
+    w.first = false
+    w.out.push(key)
+    w.out.push("\": ")
+}
+
+priv fn Fields.raw(mut w: Fields, key: str, value: str) {
+    w.key(key)
+    w.out.push(value)
+}
+
+priv fn Fields.text(mut w: Fields, key: str, value: str) { w.raw(key, std.json.encode(value)) }
+
+priv fn Fields.num(mut w: Fields, key: str, value: f64) { w.raw(key, js_num(value)) }
+
+priv fn Fields.flag(mut w: Fields, key: str, value: bool) { w.raw(key, if value { "true" } else { "false" }) }
+
+priv fn put_binding(mut w: Fields, key: str, b: Option<Binding>) {
+    match b {
+        .None => w.raw(key, "null")
+        .Some(b) => {
+            let s = "{\"elementId\":"
+            s.push(std.json.encode(b.id))
+            if b.rest.len() > 0 {
+                s.push(",")
+                s.push(b.rest)
+            }
+            s.push("}")
+            w.raw(key, s)
+        }
+    }
+}
+
+/// Whether `extra` holds its own copy of `key`, for a value this app could not read.
+priv fn overridden(e: Element, key: str) -> bool { e.extra.len() > 0 && std.text.contains(e.extra, "\"$key\":") }
+
+priv fn write_element(mut out: str, e: Element, bound: Vec<(str, str)>) {
+    let w = Fields { out: "    {", first: true }
+    w.text("id", e.id)
+    w.text("type", type_name(e))
+    w.num("x", e.x)
+    w.num("y", e.y)
+    w.num("width", e.w)
+    w.num("height", e.h)
+    w.num("angle", e.angle)
+    if !overridden(e, "strokeColor") { w.text("strokeColor", e.stroke.css()) }
+    if !overridden(e, "backgroundColor") { w.text("backgroundColor", e.bg.css()) }
+    if !overridden(e, "fillStyle") {
+        w.text("fillStyle", match e.fill {
+            .Solid => "solid"
+            .Hachure => "hachure"
+            .CrossHatch => "cross-hatch"
+            .Zigzag => "zigzag"
+        })
+    }
+    w.num("strokeWidth", e.stroke_width)
+    w.text("strokeStyle", match e.stroke_style {
+        .Solid => "solid"
+        .Dashed => "dashed"
+        .Dotted => "dotted"
+    })
+    w.num("roughness", e.roughness)
+    w.num("opacity", e.opacity)
+    w.raw("groupIds", std.json.encode(e.groups))
+    if !overridden(e, "roundness") {
+        w.raw("roundness", match e.round {
+            .Sharp => "null"
+            .Legacy => "{\"type\":1}"
+            .Proportional => "{\"type\":2}"
+            .Adaptive => "{\"type\":3}"
+        })
+    }
+    w.raw("seed", "${e.seed}")
+    w.raw("version", "${e.version}")
+    w.flag("isDeleted", false)
+    w.flag("locked", e.locked)
+    let list = "["
+    for i in 0..bound.len() {
+        if i > 0 { list.push(",") }
+        list.push("{\"id\":")
+        list.push(std.json.encode(bound[i].0))
+        list.push(",\"type\":\"")
+        list.push(bound[i].1)
+        list.push("\"}")
+    }
+    list.push("]")
+    w.raw("boundElements", list)
+    if e.kind.has_points() {
+        let s = "["
+        for i in 0..e.points.len() {
+            if i > 0 { s.push(",") }
+            s.push("[")
+            s.push(js_num(e.points[i].x))
+            s.push(",")
+            s.push(js_num(e.points[i].y))
+            s.push("]")
+        }
+        s.push("]")
+        w.raw("points", s)
+    }
+    match e.kind {
+        .Freedraw => {
+            let s = "["
+            for i in 0..e.pressures.len() {
+                if i > 0 { s.push(",") }
+                s.push(js_num(e.pressures[i]))
+            }
+            s.push("]")
+            w.raw("pressures", s)
+            w.flag("simulatePressure", e.simulate_pressure)
+        }
+        .Line | .Arrow => {
+            put_binding(mut w, "startBinding", e.start_bind)
+            put_binding(mut w, "endBinding", e.end_bind)
+            put_head(mut w, "startArrowhead", e.start_head)
+            put_head(mut w, "endArrowhead", e.end_head)
+            if e.kind is .Arrow { w.flag("elbowed", e.elbowed) }
+        }
+        .Text => {
+            w.text("text", e.text)
+            w.text("originalText", e.original)
+            w.flag("autoResize", e.auto_resize)
+            w.num("fontSize", e.font_size)
+            w.raw("fontFamily", "${e.font_family}")
+            w.text("textAlign", match e.align {
+                .Left => "left"
+                .Center => "center"
+                .Right => "right"
+            })
+            w.text("verticalAlign", match e.valign {
+                .Top => "top"
+                .Middle => "middle"
+                .Bottom => "bottom"
+            })
+            if e.container == "" { w.raw("containerId", "null") } else { w.text("containerId", e.container) }
+            w.num("lineHeight", e.line_height)
+        }
+        _ => {}
+    }
+    if e.extra.len() > 0 {
+        w.out.push(",\n      ")
+        w.out.push(e.extra)
+    }
+    w.out.push("\n    }")
+    out.push(w.out)
+}
+
+priv fn put_head(mut w: Fields, key: str, h: Arrowhead) {
+    match h {
+        .Other => {}
+        .None => w.raw(key, "null")
+        _ => w.text(key, head_name(h))
+    }
+}
+
+/// What is attached to each element: its old `boundElements` that still hold, then new ones.
+priv fn bound_lists(els: Vec<Element>) -> Vec<Vec<(str, str)>> {
+    let ix: Map<str, u64> = Map.with_capacity(els.len())
+    for i in 0..els.len() { ix.insert(els[i].id.clone(), i) }
+    let now: Vec<Vec<u64>> = Vec.filled(els.len(), [])
+    for i in 0..els.len() {
+        let e = els[i]
+        if ix.lookup_str(e.container) is .Some(k) { now[k].push(i) }
+        if e.start_bind is .Some(b) {
+            if ix.lookup_str(b.id) is .Some(k) { now[k].push(i) }
+        }
+        if e.end_bind is .Some(b) {
+            if ix.lookup_str(b.id) is .Some(k) && !now[k].contains(i) { now[k].push(i) }
+        }
+    }
+    let out: Vec<Vec<(str, str)>> = []
+    for i in 0..els.len() {
+        let list: Vec<(str, str)> = []
+        let taken: Vec<u64> = []
+        for id in els[i].bound {
+            if ix.lookup_str(id) is .Some(k) {
+                if now[i].contains(k) && !taken.contains(k) {
+                    taken.push(k)
+                    list.push((id.clone(), type_name(els[k])))
+                }
+            }
+        }
+        for k in now[i] {
+            if !taken.contains(k) { list.push((els[k].id.clone(), type_name(els[k]))) }
+        }
+        out.push(move list)
+    }
+    out
+}
+
+priv fn write_list(mut out: str, els: Vec<Element>) {
+    out.push("[")
+    let bound = bound_lists(els)
+    for i in 0..els.len() {
+        out.push(if i > 0 { ",\n" } else { "\n" })
+        write_element(mut out, els[i], bound[i])
+    }
+    out.push(if els.len() > 0 { "\n  ]" } else { "]" })
+}
+
+/// The whole file.
+pub fn save(d: Doc) -> str {
+    let out = "{"
+    let first = true
+    let wrote = false
+    let root: Vec<(str, str)> = d.root.clone()
+    if root.len() == 0 {
+        root = [
+            ("type", "\"excalidraw\""), ("version", "2"), ("source", "\"blooddraw\""),
+            ("appState", "{\"viewBackgroundColor\":\"${d.bg.css()}\"}"), ("files", "{}"),
+        ]
+    }
+    for (key, value) in root {
+        // Excalidraw writes the elements before the view state.
+        if !wrote && key == "appState" {
+            out.push(if first { "\n  \"elements\": " } else { ",\n  \"elements\": " })
+            write_list(mut out, d.els)
+            first = false
+            wrote = true
+        }
+        out.push(if first { "\n  " } else { ",\n  " })
+        first = false
+        out.push(std.json.encode(key))
+        out.push(": ")
+        out.push(value)
+    }
+    if !wrote {
+        out.push(if first { "\n  \"elements\": " } else { ",\n  \"elements\": " })
+        write_list(mut out, d.els)
+    }
+    out.push("\n}\n")
+    out
+}
+
+/// The picked elements as clipboard text that excalidraw.com also reads.
+pub fn clipboard_text(d: Doc) -> str {
+    let els: Vec<Element> = []
+    for e in d.els {
+        if e.picked { els.push(e.clone()) }
+    }
+    if els.len() == 0 { return "" }
+    let out = "{\"type\":\"excalidraw/clipboard\",\"elements\":"
+    write_list(mut out, els)
+    out.push(",\"files\":{}}")
+    out
+}

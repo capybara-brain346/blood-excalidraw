@@ -1,0 +1,55 @@
+/// Real files, read from disk and written back.
+namespace blooddraw
+
+priv const FIXTURES: [str; 5] = [
+    "tests/fixtures/excalidraw-cli-example.excalidraw",
+    "tests/fixtures/kv-class-diagram.excalidraw",
+    "tests/fixtures/liarsdice-architecture.excalidraw",
+    "tests/fixtures/neural-search-qa.excalidraw",
+    "tests/fixtures/edge-kubernetes-ch9.excalidraw",
+]
+
+/// The first place where `b` lacks something `a` has, or `""`. Numbers compare by value, and `b`
+/// may have more fields.
+priv fn missing(a: std.json.DocNode, b: std.json.DocNode, at: str) -> str {
+    if a.is_object() {
+        let it = a.fields()
+        while it.next(a) is .Some(f) {
+            let key = f.key_str()
+            // Links are written from the other end, so a stale or empty one may differ.
+            if key == "boundElements" { continue }
+            let .Some(v) = b.get(key) else { return "$at.$key" }
+            let why = missing(f.value, v, "$at.$key")
+            if why != "" { return why }
+        }
+        return ""
+    }
+    if a.is_array() {
+        if a.len() != b.len() { return "$at length" }
+        for i in 0..a.len() {
+            let .Some(x) = a.at(i) else { return at.clone() }
+            let .Some(y) = b.at(i) else { return at.clone() }
+            let why = missing(x, y, "$at[$i]")
+            if why != "" { return why }
+        }
+        return ""
+    }
+    let same = if a.is_number() { a.as_f64() == b.as_f64() } else { a.raw_bytes() == b.raw_bytes() || a.as_str() == b.as_str() }
+    if same { "" } else { at.clone() }
+}
+
+test "five real drawings survive a load and a save" {
+    provide { std.sys.SystemFs } {
+        for path in FIXTURES {
+            let text = std.sys.Fs.read_text(path)?
+            let d = blooddraw.core.load(text, 1)?
+            assert d.els.len() > 10
+            let out = blooddraw.core.save(d)
+            let a = std.json.Doc.parse(text)?
+            let b = std.json.Doc.parse(out)?
+            assert missing(a.root(), b.root(), "") == ""
+            // A second trip changes nothing at all.
+            assert blooddraw.core.save(blooddraw.core.load(out, 1)?) == out
+        }
+    }
+}

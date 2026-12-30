@@ -1,0 +1,330 @@
+/// The hand-drawn look: a port of Rough.js 4.6.6 (MIT, (c) 2019 Preet Shihn) and its
+/// `hachure-fill` 0.5.2.
+///
+/// The generator and the order of its draws match Rough.js exactly, so an element with the seed
+/// from an Excalidraw file gets the strokes Excalidraw draws. Same options, same strokes: panning
+/// and zooming cannot make a shape shimmer because neither is an input here.
+namespace blooddraw.core
+
+/// Park-Miller as Rough.js runs it: a signed 32-bit product, masked to 31 bits on output.
+@derive(Copy, Eq, Show)
+pub struct Rng { pub state: u32 }
+
+pub fn Rng.new(seed: u32) -> Rng { Rng { state: if seed == 0 { 1 } else { seed } } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> f64 {
+    r.state = r.state * 48271
+    (r.state & 0x7FFF_FFFF).to_f64() / 2147483648.0
+}
+
+/// One pen movement. A path is a `Move` followed by any number of `Curve`s and `Line`s.
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Move { p: Pt }
+    Line { p: Pt }
+    Curve { c1: Pt, c2: Pt, p: Pt }
+}
+
+@derive(Copy, Eq, Show)
+pub struct RoughOptions {
+    pub roughness: f64 = 1.0
+    pub bowing: f64 = 1.0
+    pub max_offset: f64 = 2.0
+    pub curve_fitting: f64 = 0.95
+    pub curve_steps: f64 = 9.0
+    pub hachure_angle: f64 = -41.0
+    pub hachure_gap: f64 = 4.0
+    pub single_stroke: bool = false
+    pub single_fill: bool = false
+    pub preserve_vertices: bool = false
+}
+
+/// The options with their random stream, which every draw advances.
+@derive(Copy)
+pub struct Rough { pub o: RoughOptions, pub seed: u32, pub rng: Rng }
+
+pub fn Rough.new(o: RoughOptions, seed: u32) -> Rough { Rough { o, seed, rng: Rng.new(seed) } }
+
+priv fn offset(mut r: Rough, lo: f64, hi: f64, gain: f64) -> f64 {
+    let t = r.rng.next()
+    r.o.roughness * gain * ((t * (hi - lo)) + lo)
+}
+
+priv fn jitter(mut r: Rough, x: f64, gain: f64) -> f64 { offset(mut r, -x, x, gain) }
+
+priv fn jitter_pt(mut r: Rough, p: Pt, x: f64, gain: f64) -> Pt {
+    let dx = jitter(mut r, x, gain)
+    let dy = jitter(mut r, x, gain)
+    Pt { x: p.x + dx, y: p.y + dy }
+}
+
+/// One pass along `a`..`b`: a curve bowed at a random point.
+priv fn line_pass(mut r: Rough, a: Pt, b: Pt, overlay: bool, mut out: Vec<Op>) {
+    let len_sq = (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)
+    let len = std.f64.sqrt(len_sq)
+    let gain = if len < 200.0 { 1.0 } else if len > 500.0 { 0.4 } else { -0.0016668 * len + 1.233334 }
+    let off = if r.o.max_offset * r.o.max_offset * 100.0 > len_sq { len / 10.0 } else { r.o.max_offset }
+    let amp = if overlay { off / 2.0 } else { off }
+    let at = 0.2 + r.rng.next() * 0.2
+    let mid_x = jitter(mut r, r.o.bowing * r.o.max_offset * (b.y - a.y) / 200.0, gain)
+    let mid_y = jitter(mut r, r.o.bowing * r.o.max_offset * (a.x - b.x) / 200.0, gain)
+    let from = if r.o.preserve_vertices { a } else { jitter_pt(mut r, a, amp, gain) }
+    let c1 = jitter_pt(mut r, Pt { x: mid_x + a.x + (b.x - a.x) * at, y: mid_y + a.y + (b.y - a.y) * at }, amp, gain)
+    let c2 = jitter_pt(mut r, Pt { x: mid_x + a.x + 2.0 * (b.x - a.x) * at, y: mid_y + a.y + 2.0 * (b.y - a.y) * at }, amp, gain)
+    let to = if r.o.preserve_vertices { b } else { jitter_pt(mut r, b, amp, gain) }
+    out.push(.Move { p: from })
+    out.push(.Curve { c1, c2, p: to })
+}
+
+pub fn Rough.line(mut r: Rough, a: Pt, b: Pt, mut out: Vec<Op>) {
+    line_pass(mut r, a, b, false, mut out)
+    if !r.o.single_stroke { line_pass(mut r, a, b, true, mut out) }
+}
+
+priv fn fill_line(mut r: Rough, a: Pt, b: Pt, mut out: Vec<Op>) {
+    line_pass(mut r, a, b, false, mut out)
+    if !r.o.single_fill { line_pass(mut r, a, b, true, mut out) }
+}
+
+/// Straight segments through `pts`, back to the start when `closed`.
+pub fn Rough.linear_path(mut r: Rough, pts: [Pt], closed: bool, mut out: Vec<Op>) {
+    let n = pts.len
+    if n < 2 { return }
+    if n == 2 {
+        r.line(pts[0], pts[1], mut out)
+        return
+    }
+    for i in 0..n - 1 { r.line(pts[i], pts[i + 1], mut out) }
+    if closed { r.line(pts[n - 1], pts[0], mut out) }
+}
+
+/// Catmull-Rom through `pts[1..n-1]`, as cubic curves.
+priv fn spline(mut r: Rough, pts: Vec<Pt>, mut out: Vec<Op>) {
+    let n = pts.len()
+    if n > 3 {
+        out.push(.Move { p: pts[1] })
+        for i in 1..n - 2 {
+            let a = pts[i - 1]
+            let b = pts[i]
+            let c = pts[i + 1]
+            let d = pts[i + 2]
+            out.push(.Curve {
+                c1: Pt { x: b.x + (c.x - a.x) / 6.0, y: b.y + (c.y - a.y) / 6.0 }
+                c2: Pt { x: c.x + (b.x - d.x) / 6.0, y: c.y + (b.y - d.y) / 6.0 }
+                p: c
+            })
+        }
+    } else if n == 3 {
+        out.push(.Move { p: pts[1] })
+        out.push(.Curve { c1: pts[1], c2: pts[2], p: pts[2] })
+    } else if n == 2 {
+        line_pass(mut r, pts[0], pts[1], true, mut out)
+    }
+}
+
+priv fn offset_curve(mut r: Rough, pts: [Pt], off: f64, mut out: Vec<Op>) {
+    if pts.len == 0 { return }
+    let ps: Vec<Pt> = Vec.with_capacity<Pt>(pts.len + 2)
+    ps.push(jitter_pt(mut r, pts[0], off, 1.0))
+    ps.push(jitter_pt(mut r, pts[0], off, 1.0))
+    for i in 1..pts.len {
+        ps.push(jitter_pt(mut r, pts[i], off, 1.0))
+        if i == pts.len - 1 { ps.push(jitter_pt(mut r, pts[i], off, 1.0)) }
+    }
+    spline(mut r, ps, mut out)
+}
+
+/// A smooth curve through `pts`.
+pub fn Rough.curve(mut r: Rough, pts: [Pt], mut out: Vec<Op>) {
+    if pts.len == 0 { return }
+    offset_curve(mut r, pts, 1.0 + r.o.roughness * 0.2, mut out)
+    if !r.o.single_stroke {
+        // Rough.js draws the second pass from its own stream, seeded one higher.
+        let second = Rough.new(r.o, r.seed.wrapping_add(1))
+        offset_curve(mut second, pts, 1.5 * (1.0 + r.o.roughness * 0.22), mut out)
+    }
+}
+
+/// The radii and step an ellipse is walked with; drawing one consumes the random stream.
+@derive(Copy)
+pub struct EllipseParams { pub step: f64, pub rx: f64, pub ry: f64 }
+
+pub fn Rough.ellipse_params(mut r: Rough, w: f64, h: f64) -> EllipseParams {
+    let hw = w / 2.0
+    let hh = h / 2.0
+    let psq = std.f64.sqrt(std.f64.PI * 2.0 * std.f64.sqrt((hw * hw + hh * hh) / 2.0))
+    let steps = std.f64.ceil(std.f64.max(r.o.curve_steps, (r.o.curve_steps / std.f64.sqrt(200.0)) * psq))
+    let rx = hw.abs()
+    let ry = hh.abs()
+    let loose = 1.0 - r.o.curve_fitting
+    rx += jitter(mut r, rx * loose, 1.0)
+    ry += jitter(mut r, ry * loose, 1.0)
+    EllipseParams { step: std.f64.PI * 2.0 / steps, rx, ry }
+}
+
+priv fn ellipse_points(mut r: Rough, c: Pt, e: EllipseParams, off: f64, overlap: f64, mut all: Vec<Pt>, mut core: Vec<Pt>) {
+    let tau = std.f64.PI * 2.0
+    if r.o.roughness == 0.0 {
+        let step = e.step / 4.0
+        all.push(Pt { x: c.x + e.rx * std.f64.cos(-step), y: c.y + e.ry * std.f64.sin(-step) })
+        let a: f64 = 0.0
+        while a <= tau {
+            let p = Pt { x: c.x + e.rx * std.f64.cos(a), y: c.y + e.ry * std.f64.sin(a) }
+            core.push(p)
+            all.push(p)
+            a += step
+        }
+        all.push(Pt { x: c.x + e.rx, y: c.y })
+        all.push(Pt { x: c.x + e.rx * std.f64.cos(step), y: c.y + e.ry * std.f64.sin(step) })
+        return
+    }
+    let start = jitter(mut r, 0.5, 1.0) - std.f64.PI / 2.0
+    all.push(ring_pt(mut r, c, e, off, 0.9, start - e.step))
+    let end = tau + start - 0.01
+    let a = start
+    while a < end {
+        let p = ring_pt(mut r, c, e, off, 1.0, a)
+        core.push(p)
+        all.push(p)
+        a += e.step
+    }
+    all.push(ring_pt(mut r, c, e, off, 1.0, start + tau + overlap * 0.5))
+    all.push(ring_pt(mut r, c, e, off, 0.98, start + overlap))
+    all.push(ring_pt(mut r, c, e, off, 0.9, start + overlap * 0.5))
+}
+
+priv fn ring_pt(mut r: Rough, c: Pt, e: EllipseParams, off: f64, k: f64, a: f64) -> Pt {
+    let dx = jitter(mut r, off, 1.0)
+    let dy = jitter(mut r, off, 1.0)
+    Pt { x: dx + c.x + k * e.rx * std.f64.cos(a), y: dy + c.y + k * e.ry * std.f64.sin(a) }
+}
+
+/// Draws the ellipse and leaves the points of its first pass, for a pattern fill, in `core`.
+pub fn Rough.ellipse(mut r: Rough, c: Pt, e: EllipseParams, mut out: Vec<Op>, mut core: Vec<Pt>) {
+    let inner = offset(mut r, 0.4, 1.0, 1.0)
+    let overlap = e.step * offset(mut r, 0.1, inner, 1.0)
+    let all: Vec<Pt> = []
+    ellipse_points(mut r, c, e, 1.0, overlap, mut all, mut core)
+    spline(mut r, all, mut out)
+    if !r.o.single_stroke && r.o.roughness != 0.0 {
+        let all2: Vec<Pt> = []
+        let unused: Vec<Pt> = []
+        ellipse_points(mut r, c, e, 1.5, 0.0, mut all2, mut unused)
+        spline(mut r, all2, mut out)
+    }
+}
+
+/// A clean path (`Line` and `Curve` steps from `start`) redrawn by hand, as `rough.path` does.
+pub fn Rough.path(mut r: Rough, start: Pt, steps: [Op], mut out: Vec<Op>) {
+    let at = start
+    for step in steps {
+        match step {
+            .Move { p } => at = p
+            .Line { p } => {
+                r.line(at, p, mut out)
+                at = p
+            }
+            .Curve { c1, c2, p } => {
+                bezier_pass(mut r, at, c1, c2, p, false, mut out)
+                if !r.o.single_stroke { bezier_pass(mut r, at, c1, c2, p, true, mut out) }
+                at = p
+            }
+        }
+    }
+}
+
+priv fn bezier_pass(mut r: Rough, from: Pt, c1: Pt, c2: Pt, to: Pt, second: bool, mut out: Vec<Op>) {
+    let base = r.o.max_offset
+    let off = if second { base + 0.3 } else { base }
+    let start = if !second || r.o.preserve_vertices { from } else { jitter_pt(mut r, from, base, 1.0) }
+    let end = if r.o.preserve_vertices { to } else { jitter_pt(mut r, to, off, 1.0) }
+    let k1 = jitter_pt(mut r, c1, off, 1.0)
+    let k2 = jitter_pt(mut r, c2, off, 1.0)
+    out.push(.Move { p: start })
+    out.push(.Curve { c1: k1, c2: k2, p: end })
+}
+
+/// The outline of a solid fill, each corner nudged.
+pub fn Rough.solid_polygon(mut r: Rough, pts: [Pt], mut out: Vec<Pt>) {
+    if pts.len < 3 { return }
+    for p in pts { out.push(jitter_pt(mut r, p, r.o.max_offset, 1.0)) }
+}
+
+/// Hachure lines across `pts`; `cross` adds a second set at right angles.
+pub fn Rough.hachure(mut r: Rough, pts: [Pt], cross: bool, mut out: Vec<Op>) {
+    hachure_at(mut r, pts, r.o.hachure_angle, mut out)
+    if cross { hachure_at(mut r, pts, r.o.hachure_angle + 90.0, mut out) }
+}
+
+priv fn hachure_at(mut r: Rough, pts: [Pt], degrees: f64, mut out: Vec<Op>) {
+    // JavaScript's Math.round is floor(x + 0.5).
+    let gap = std.f64.floor(std.f64.max(r.o.hachure_gap, 0.1) + 0.5)
+    let skip: f64 = 1.0
+    if r.o.roughness >= 1.0 && r.rng.next() > 0.7 { skip = gap }
+    let lines: Vec<(Pt, Pt)> = []
+    scan_lines(pts, std.f64.max(gap, 0.1), degrees + 90.0, if skip == 0.0 { 1.0 } else { skip }, mut lines)
+    for l in lines { fill_line(mut r, l.0, l.1, mut out) }
+}
+
+@derive(Copy)
+priv struct Edge { lo: f64, hi: f64, x: f64, slope: f64 }
+
+priv const MAX_SCAN_STEPS: u64 = 200000
+
+/// Even-odd scanlines of the polygon `pts`, `gap` apart, turned by `degrees`.
+pub fn scan_lines(pts: [Pt], gap: f64, degrees: f64, step: f64, mut out: Vec<(Pt, Pt)>) {
+    if pts.len < 2 { return }
+    let zero = Pt.new(0.0, 0.0)
+    let rad = std.f64.PI / 180.0 * degrees
+    let turned = [p.rotate(zero, rad) for p in pts]
+    let n = turned.len()
+    let edges: Vec<Edge> = []
+    let last = turned[n - 1]
+    let shut = turned[0].x == last.x && turned[0].y == last.y
+    let count = if shut { n - 1 } else { n }
+    if (if shut { n } else { n + 1 }) <= 2 { return }
+    for i in 0..count {
+        let a = turned[i]
+        let b = turned[(i + 1) % n]
+        if a.y != b.y {
+            let lo = std.f64.min(a.y, b.y)
+            edges.push(Edge { lo, hi: std.f64.max(a.y, b.y), x: if lo == a.y { a.x } else { b.x }, slope: (b.x - a.x) / (b.y - a.y) })
+        }
+    }
+    if edges.len() == 0 { return }
+    edges.sort_by { a, b =>
+        let by_lo = f64_cmp(a.lo, b.lo)
+        if by_lo is .Equal {
+            let by_x = f64_cmp(a.x, b.x)
+            if by_x is .Equal { f64_cmp(a.hi, b.hi) } else { by_x }
+        } else { by_lo }
+    }
+    let every = std.num.max(gap.to_u64(), 1)
+    let active: Vec<Edge> = []
+    let next: u64 = 0
+    let y = edges[0].lo
+    let turn: u64 = 0
+    while (active.len() > 0 || next < edges.len()) && turn < MAX_SCAN_STEPS {
+        while next < edges.len() && edges[next].lo <= y {
+            active.push(edges[next])
+            next += 1
+        }
+        active.retain { e => e.hi > y }
+        active.sort_by { a, b => f64_cmp(a.x, b.x) }
+        if step != 1.0 || turn % every == 0 {
+            let i: u64 = 0
+            while i + 1 < active.len() {
+                let a = Pt { x: std.f64.floor(active[i].x + 0.5), y }
+                let b = Pt { x: std.f64.floor(active[i + 1].x + 0.5), y }
+                out.push((a.rotate(zero, -rad), b.rotate(zero, -rad)))
+                i += 2
+            }
+        }
+        y += step
+        for e in mut active { e.x += step * e.slope }
+        turn += 1
+    }
+}
+
+pub fn f64_cmp(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }

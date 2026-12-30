@@ -1,0 +1,376 @@
+/// Drives the editor the way a hand does: press, move, release, type.
+namespace blooddraw.core
+
+priv fn stage() -> Editor { Editor.new(Doc.new(7)) }
+
+priv fn drag(mut ed: Editor, a: Pt, b: Pt, m: Mods) {
+    ed.down(a, .Left, 1, m)
+    for i in 1..=6 {
+        let t = i.to_f64() / 6.0
+        ed.move_to(Pt.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), m)
+    }
+    ed.up(b, m)
+}
+
+priv fn click(mut ed: Editor, p: Pt, clicks: u64) {
+    ed.move_to(p, Mods {})
+    ed.down(p, .Left, clicks, Mods {})
+    ed.up(p, Mods {})
+}
+
+priv fn draw(mut ed: Editor, t: Tool, a: Pt, b: Pt) -> u64 {
+    ed.set_tool(t)
+    drag(mut ed, a, b, Mods {})
+    ed.doc.els.len() - 1
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.001 }
+
+test "drawing a rectangle selects it and goes back to the select tool" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(300.0, 200.0), Pt.new(100.0, 100.0))
+    let e = ed.doc.els[i]
+    assert e.kind is .Rect && e.x == 100.0 && e.y == 100.0 && e.w == 200.0 && e.h == 100.0
+    assert e.picked && ed.tool == Tool.Select && ed.mode == Mode.Idle
+    assert ed.doc.undo_depth() == 1
+}
+
+test "a click with a shape tool leaves nothing behind" {
+    let ed = stage()
+    ed.set_tool(.Ellipse)
+    click(mut ed, Pt.new(50.0, 50.0), 1)
+    assert ed.doc.els.len() == 0 && !ed.doc.can_undo()
+}
+
+test "a drag moves the shape in one undo step and keeps its strokes" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(300.0, 200.0))
+    let rev = ed.doc.els[i].rev
+    drag(mut ed, Pt.new(100.0, 125.0), Pt.new(140.0, 145.0), Mods {})
+    assert ed.doc.els[i].x == 140.0 && ed.doc.els[i].y == 120.0
+    assert ed.doc.els[i].rev == rev
+    assert ed.doc.undo_depth() == 2
+    ed.run(.Undo)
+    assert ed.doc.els[i].x == 100.0 && ed.doc.els[i].y == 100.0
+    ed.run(.Redo)
+    assert ed.doc.els[i].x == 140.0
+}
+
+test "Escape in the middle of a drag puts the shape back" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(300.0, 200.0))
+    ed.down(Pt.new(100.0, 125.0), .Left, 1, Mods {})
+    ed.move_to(Pt.new(200.0, 125.0), Mods {})
+    assert ed.doc.els[i].x == 200.0
+    assert ed.key(.Esc, Mods {})
+    assert ed.doc.els[i].x == 100.0 && ed.doc.undo_depth() == 1
+}
+
+test "the corner handle resizes from the other corner" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(300.0, 200.0))
+    let grip = Pt.new(306.0, 206.0)
+    assert ed.handle_at(grip) == Option.Some(Handle.Size { sx: 1.0, sy: 1.0 })
+    drag(mut ed, grip, Pt.new(406.0, 256.0), Mods {})
+    let e = ed.doc.els[i]
+    assert near(e.x, 100.0) && near(e.y, 100.0) && near(e.w, 300.0) && near(e.h, 150.0)
+    drag(mut ed, Pt.new(406.0, 256.0), Pt.new(506.0, 257.0), Mods { shift: true })
+    assert near(ed.doc.els[i].w / ed.doc.els[i].h, 2.0)
+}
+
+test "resizing a turned shape holds the opposite corner still" (seed: u64, mut t: std.Tape) {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(200.0, 200.0), Pt.new(400.0, 300.0))
+    ed.doc.els[i].angle = t.pick(628).to_f64() / 100.0
+    let far = ed.doc.els[i].to_world(Pt.new(0.0, 0.0))
+    for (h, p) in ed.handles() {
+        if h is .Size { sx, sy } && sx == 1.0 && sy == 1.0 {
+            drag(mut ed, p, Pt.new(p.x + t.pick(60).to_f64(), p.y + t.pick(60).to_f64()), Mods {})
+            break
+        }
+    }
+    let now = ed.doc.els[i].to_world(Pt.new(0.0, 0.0))
+    if ed.doc.els[i].w > 1.0 && ed.doc.els[i].h > 1.0 { assert far.dist(now) < 0.01 }
+}
+
+test "the round handle turns the shape" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(300.0, 200.0))
+    let c = Pt.new(200.0, 150.0)
+    for (h, p) in ed.handles() {
+        if h is .Rotate { drag(mut ed, p, Pt.new(c.x + 90.0, c.y), Mods {}) }
+    }
+    assert near(ed.doc.els[i].angle, std.f64.PI / 2.0)
+    assert near(ed.doc.els[i].center().x, 200.0)
+}
+
+test "an arrow attaches to shapes and follows them" {
+    let ed = stage()
+    let a = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(200.0, 200.0))
+    let b = draw(mut ed, .Rect, Pt.new(400.0, 100.0), Pt.new(500.0, 200.0))
+    let k = draw(mut ed, .Arrow, Pt.new(190.0, 150.0), Pt.new(410.0, 150.0))
+    let e = ed.doc.els[k]
+    assert e.start_bind is .Some(x) && x.id == ed.doc.els[a].id
+    assert e.end_bind is .Some(y) && y.id == ed.doc.els[b].id
+    assert near(e.x, 206.0) && near(e.y, 150.0)
+    let tip = e.to_world(e.points[1])
+    assert near(tip.x, 394.0) && near(tip.y, 150.0)
+    // Move the second shape down; the arrow still stops short of it.
+    ed.pick_none()
+    drag(mut ed, Pt.new(450.0, 100.0), Pt.new(450.0, 300.0), Mods {})
+    assert ed.doc.els[b].y == 300.0
+    let f = ed.doc.els[k]
+    let end = f.to_world(f.points[1])
+    let gap = shape_dist(ed.doc.els[b], ed.doc.els[b].to_local(end))
+    assert near(gap, 6.0)
+    ed.run(.Undo)
+    let g = ed.doc.els[k]
+    assert near(g.to_world(g.points[1]).y, 150.0)
+    // Deleting a shape lets go of the arrow.
+    ed.pick_none()
+    ed.doc.els[a].picked = true
+    ed.run(.Delete)
+    assert ed.doc.els.len() == 2 && ed.doc.els[1].start_bind is .None && ed.doc.els[1].end_bind is .Some(_)
+}
+
+test "an elbow arrow has only right angles and stays out of the shapes" (seed: u64, mut t: std.Tape) {
+    let ed = stage()
+    ed.style.arrow = .Elbow
+    let x = 350.0 + t.pick(300).to_f64()
+    let y = t.pick(500).to_f64()
+    let _ = draw(mut ed, .Rect, Pt.new(100.0, 200.0), Pt.new(220.0, 300.0))
+    let _ = draw(mut ed, .Rect, Pt.new(x, y), Pt.new(x + 120.0, y + 80.0))
+    let k = draw(mut ed, .Arrow, Pt.new(210.0, 250.0), Pt.new(x + 10.0, y + 40.0))
+    let e = ed.doc.els[k]
+    assert e.elbowed && e.points.len() >= 2
+    for i in 1..e.points.len() {
+        let p = e.points[i - 1]
+        let q = e.points[i]
+        assert (p.x - q.x).abs() < 0.02 || (p.y - q.y).abs() < 0.02
+        for s in 0..2u64 {
+            let inside = ed.doc.els[s].bounds().grow(-1.0)
+            let mid = e.to_world(Pt.new((p.x + q.x) / 2.0, (p.y + q.y) / 2.0))
+            assert !inside.contains(mid)
+        }
+    }
+}
+
+test "clicks lay down a line point by point, and a click on the start closes it" {
+    let ed = stage()
+    ed.set_tool(.Line)
+    for p in [Pt.new(100.0, 100.0), Pt.new(200.0, 100.0), Pt.new(150.0, 200.0), Pt.new(101.0, 101.0)] { click(mut ed, p, 1) }
+    assert ed.doc.els.len() == 1
+    let e = ed.doc.els[0]
+    assert e.points.len() == 4 && e.points[3] == e.points[0]
+    assert ed.mode == Mode.Idle && ed.tool == Tool.Select
+}
+
+test "Enter ends a line at the last click" {
+    let ed = stage()
+    ed.set_tool(.Line)
+    click(mut ed, Pt.new(10.0, 10.0), 1)
+    click(mut ed, Pt.new(100.0, 10.0), 1)
+    click(mut ed, Pt.new(100.0, 90.0), 1)
+    ed.move_to(Pt.new(300.0, 300.0), Mods {})
+    assert ed.key(.Enter, Mods {})
+    assert ed.doc.els[0].points.len() == 3 && ed.doc.els[0].w == 90.0
+}
+
+test "a pencil stroke keeps its ends and loses most of its points" {
+    let ed = stage()
+    ed.set_tool(.Pencil)
+    ed.down(Pt.new(0.0, 0.0), .Left, 1, Mods {})
+    for i in 1..=200 { ed.move_to(Pt.new(i.to_f64() * 2.0, 40.0 * std.f64.sin(i.to_f64() / 30.0)), Mods {}) }
+    ed.up(Pt.new(400.0, 0.0), Mods {})
+    let e = ed.doc.els[0]
+    assert e.points.len() < 80 && e.points.len() > 5
+    assert e.points.len() == e.pressures.len()
+    assert near(e.points[e.points.len() - 1].x, 400.0)
+    assert ed.tool == Tool.Pencil
+}
+
+test "a double click types a label that the shape carries with it" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(300.0, 200.0))
+    click(mut ed, Pt.new(200.0, 150.0), 2)
+    assert ed.is_editing()
+    ed.text("hello wide world of text")
+    assert ed.key(.Esc, Mods {})
+    let t = i + 1
+    assert ed.doc.els[t].container == ed.doc.els[i].id
+    assert ed.doc.els[t].original == "hello wide world of text"
+    assert line_count(ed.doc.els[t].text) >= 2
+    let c = ed.doc.els[t].center()
+    assert near(c.x, 200.0) && near(c.y, 150.0)
+    drag(mut ed, Pt.new(100.0, 125.0), Pt.new(150.0, 125.0), Mods {})
+    assert near(ed.doc.els[t].center().x, 250.0)
+    // Two steps before the move: the shape, then its label.
+    ed.run(.Undo)
+    ed.run(.Undo)
+    assert ed.doc.els.len() == 1
+}
+
+test "free text grows as it is typed, and empty text goes away" {
+    let ed = stage()
+    ed.set_tool(.Text)
+    ed.down(Pt.new(50.0, 50.0), .Left, 1, Mods {})
+    ed.up(Pt.new(50.0, 50.0), Mods {})
+    ed.text("ab")
+    let w = ed.doc.els[0].w
+    ed.text("c")
+    assert ed.doc.els[0].w > w
+    assert ed.key(.Backspace, Mods {})
+    assert ed.doc.els[0].original == "ab" && near(ed.doc.els[0].w, w)
+    assert ed.key(.Enter, Mods {})
+    ed.text("é")
+    assert ed.key(.Left, Mods {})
+    ed.text("x")
+    assert ed.doc.els[0].original == "ab\nxé"
+    assert ed.key(.Esc, Mods {})
+    assert ed.doc.undo_depth() == 1 && ed.doc.els[0].picked
+    ed.set_tool(.Text)
+    ed.down(Pt.new(500.0, 500.0), .Left, 1, Mods {})
+    ed.up(Pt.new(500.0, 500.0), Mods {})
+    assert ed.key(.Esc, Mods {})
+    assert ed.doc.els.len() == 1 && ed.doc.undo_depth() == 1
+}
+
+test "wrapping keeps caret places in step" (seed: u64, mut t: std.Tape) {
+    let s: str = ""
+    for _ in 0..t.pick(60) + 1 { s.push(["a", "mm", " ", "  ", "\n", "word", "é"][t.pick(7)]) }
+    let shown = wrap_text(s, 60.0 + t.pick(100).to_f64(), 20.0, .Hand)
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let at = wrapped_at(s, shown, i)
+        assert at >= last && at <= shown.len()
+        // The caret sits before the same character in both texts.
+        if s.byte(i) != ' ' && s.byte(i) != '\n' { assert at < shown.len() && shown.byte(at) == s.byte(i) }
+        last = at
+        i = next_char(s, i)
+    }
+}
+
+test "duplicate, copy and paste make separate elements" {
+    let ed = stage()
+    let _ = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(200.0, 200.0))
+    let _ = draw(mut ed, .Rect, Pt.new(400.0, 100.0), Pt.new(500.0, 200.0))
+    let _ = draw(mut ed, .Arrow, Pt.new(190.0, 150.0), Pt.new(410.0, 150.0))
+    ed.run(.SelectAll)
+    let clip = clipboard_text(ed.doc)
+    ed.run(.Duplicate)
+    assert ed.doc.els.len() == 6 && ed.picked().len() == 3
+    assert ed.doc.els[5].start_bind is .Some(b) && b.id == ed.doc.els[3].id
+    assert ed.paste(clip)
+    assert ed.doc.els.len() == 9
+    assert ed.doc.els[8].end_bind is .Some(b) && b.id == ed.doc.els[7].id
+    assert !ed.paste("just words")
+    ed.run(.Undo)
+    ed.run(.Undo)
+    assert ed.doc.els.len() == 3
+}
+
+test "z-order commands" {
+    let ed = stage()
+    for k in 0..4 {
+        let x = k.to_f64() * 100.0
+        let _ = draw(mut ed, .Rect, Pt.new(x, 0.0), Pt.new(x + 50.0, 50.0))
+    }
+    let ids: Vec<str> = []
+    for e in ed.doc.els { ids.push(e.id.clone()) }
+    ed.pick_none()
+    ed.doc.els[1].picked = true
+    ed.run(.Forward)
+    assert ed.doc.els[2].id == ids[1]
+    ed.run(.Front)
+    assert ed.doc.els[3].id == ids[1]
+    ed.run(.Backward)
+    assert ed.doc.els[2].id == ids[1]
+    ed.run(.Back)
+    assert ed.doc.els[0].id == ids[1]
+    for _ in 0..4 { ed.run(.Undo) }
+    for k in 0..4 { assert ed.doc.els[k].id == ids[k] }
+}
+
+test "marquee takes what it encloses, and groups select together" {
+    let ed = stage()
+    let _ = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(200.0, 200.0))
+    let _ = draw(mut ed, .Ellipse, Pt.new(300.0, 100.0), Pt.new(400.0, 200.0))
+    let _ = draw(mut ed, .Diamond, Pt.new(600.0, 100.0), Pt.new(700.0, 200.0))
+    ed.pick_none()
+    drag(mut ed, Pt.new(50.0, 50.0), Pt.new(450.0, 250.0), Mods {})
+    assert ed.picked().len() == 2
+    ed.run(.Group)
+    ed.pick_none()
+    click(mut ed, Pt.new(100.0, 150.0), 1)
+    assert ed.picked().len() == 2
+    ed.run(.Ungroup)
+    click(mut ed, Pt.new(900.0, 700.0), 1)
+    click(mut ed, Pt.new(100.0, 150.0), 1)
+    assert ed.picked().len() == 1
+}
+
+test "the wheel zooms about the pointer and pans without it" {
+    let ed = stage()
+    let at = Pt.new(300.0, 200.0)
+    let was = ed.world(at)
+    ed.wheel(at, 0.0, 40.0, true)
+    assert ed.cam.zoom > 1.0 && was.dist(ed.world(at)) < 0.0001
+    for _ in 0..99 { ed.wheel(at, 0.0, 60.0, true) }
+    assert ed.cam.zoom == ZOOM_MAX
+    for _ in 0..99 { ed.wheel(at, 0.0, -60.0, true) }
+    assert ed.cam.zoom == ZOOM_MIN
+}
+
+test "style changes reach the selection and the next shape" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(200.0, 200.0))
+    let red = Color.rgb(0xe03131)
+    ed.restyle(.Stroke(red))
+    ed.restyle(.Background(Color.rgb(0xffc9c9)))
+    assert ed.doc.els[i].stroke == red && ed.shown_style().stroke == red
+    assert ed.doc.undo_depth() == 3
+    let k = draw(mut ed, .Ellipse, Pt.new(300.0, 100.0), Pt.new(400.0, 200.0))
+    assert ed.doc.els[k].stroke == red
+}
+
+test "any session undoes to an empty page and redoes to the same file" (seed: u64, mut t: std.Tape) {
+    let ed = stage()
+    for _ in 0..25 {
+        let a = Pt.new(t.pick(900).to_f64(), t.pick(600).to_f64())
+        let b = Pt.new(t.pick(900).to_f64(), t.pick(600).to_f64())
+        match t.pick(16) {
+            0 | 1 => { let _ = draw(mut ed, .Rect, a, b) }
+            2 => { let _ = draw(mut ed, .Ellipse, a, b) }
+            3 | 4 => { let _ = draw(mut ed, .Arrow, a, b) }
+            5 => { let _ = draw(mut ed, .Pencil, a, b) }
+            6 => ed.run(.Duplicate)
+            7 => ed.run(.Backward)
+            8 => ed.run(.Front)
+            9 => ed.run(.Group)
+            10 => {
+                click(mut ed, a, 2)
+                ed.text("note")
+                let _ = ed.key(.Esc, Mods {})
+            }
+            11 => ed.restyle(.Background(Color.rgb(0xa5d8ff)))
+            12 => ed.run(.Delete)
+            13 => ed.run(.SelectAll)
+            14 => {
+                ed.style.arrow = .Elbow
+                let _ = draw(mut ed, .Arrow, a, b)
+                ed.style.arrow = .Round
+            }
+            _ => {
+                ed.set_tool(.Select)
+                drag(mut ed, a, b, Mods {})
+            }
+        }
+    }
+    let end = save(ed.doc)
+    let steps = ed.doc.undo_depth()
+    for _ in 0..steps { ed.run(.Undo) }
+    assert ed.doc.els.len() == 0
+    for _ in 0..steps { ed.run(.Redo) }
+    assert save(ed.doc) == end
+}

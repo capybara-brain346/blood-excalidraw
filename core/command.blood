@@ -1,0 +1,539 @@
+/// Commands on the selection, the keyboard, and the style panel's edits.
+namespace blooddraw.core
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    Undo, Redo, Delete, Duplicate, SelectAll
+    Front, Back, Forward, Backward
+    Group, Ungroup, Lock
+    ZoomIn, ZoomOut, ZoomReset, ZoomFit
+}
+
+@derive(Copy, Eq, Show)
+pub enum Key { Esc, Enter, Backspace, Delete, Left, Right, Up, Down, Home, End, Tab }
+
+@derive(Copy, Eq, Show)
+pub enum StyleEdit {
+    Stroke(Color)
+    Background(Color)
+    Fill(FillStyle)
+    Width(f64)
+    Line(StrokeStyle)
+    Rough(f64)
+    Opacity(f64)
+    Rounded(bool)
+    Arrow(ArrowType)
+    StartHead(Arrowhead)
+    EndHead(Arrowhead)
+    FontSize(f64)
+    Font(u64)
+    TextAlign(Align)
+}
+
+pub fn Editor.run(mut ed: Editor, c: Command) {
+    ed.view_stamp += 1
+    let typing = ed.is_editing()
+    if ed.busy() && !typing && !(c is .ZoomIn | .ZoomOut | .ZoomReset | .ZoomFit) { ed.cancel() }
+    match c {
+        .Undo => {
+            ed.finish_text()
+            let _ = ed.doc.undo()
+        }
+        .Redo => {
+            ed.finish_text()
+            let _ = ed.doc.redo()
+        }
+        .Delete => delete_picked(mut ed)
+        .Duplicate => {
+            let els = picked_with_labels(mut ed)
+            ed.pick_none()
+            add_copies(mut ed, els, 10.0, 10.0)
+            end_gesture(mut ed)
+        }
+        .SelectAll => {
+            if ed.mode is .Editing { ix, .. } {
+                ed.anchor = 0
+                ed.caret = ed.doc.els[ix].original.len()
+                return
+            }
+            ed.tool = .Select
+            for e in mut ed.doc.els { e.picked = !e.locked && e.container == "" }
+        }
+        .Front | .Back | .Forward | .Backward => restack(mut ed, c)
+        .Group => group(mut ed)
+        .Ungroup => ungroup(mut ed)
+        .Lock => {
+            for i in ed.picked() {
+                ed.doc.edit(i)
+                ed.doc.els[i].locked = true
+            }
+            ed.pick_none()
+            end_gesture(mut ed)
+        }
+        .ZoomIn => zoom_step(mut ed, 1.2)
+        .ZoomOut => zoom_step(mut ed, 1.0 / 1.2)
+        .ZoomReset => ed.cam = ed.cam.zoomed(Pt.new(ed.vw / 2.0, ed.vh / 2.0), 1.0)
+        .ZoomFit => ed.zoom_to_fit()
+    }
+}
+
+priv fn zoom_step(mut ed: Editor, k: f64) { ed.cam = ed.cam.zoomed(Pt.new(ed.vw / 2.0, ed.vh / 2.0), ed.cam.zoom * k) }
+
+/// Shows the whole selection, or the whole drawing when nothing is selected.
+pub fn Editor.zoom_to_fit(mut ed: Editor) {
+    ed.view_stamp += 1
+    let any = ed.picked().len() > 0
+    let first = true
+    let b = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    for e in ed.doc.els {
+        if any && !e.picked { continue }
+        b = if first { e.bounds() } else { b.join(e.bounds()) }
+        first = false
+    }
+    if first { ed.cam = Camera { x: -ed.vw / 2.0, y: -ed.vh / 2.0, zoom: 1.0 } }
+    else { ed.cam = Camera.fit(b, ed.vw, ed.vh, 80.0, 1.0) }
+}
+
+priv fn delete_picked(mut ed: Editor) {
+    let at: Vec<u64> = []
+    let gone: Map<str, bool> = Map.new()
+    for i in ed.picked() { gone.insert(ed.doc.els[i].id.clone(), true) }
+    if gone.len() == 0 { return }
+    for i in 0..ed.doc.els.len() {
+        if ed.doc.els[i].picked || gone.contains_str(ed.doc.els[i].container) { at.push(i) }
+    }
+    for i in 0..ed.doc.els.len() {
+        let a = if ed.doc.els[i].start_bind is .Some(b) { gone.contains_str(b.id) } else { false }
+        let z = if ed.doc.els[i].end_bind is .Some(b) { gone.contains_str(b.id) } else { false }
+        if !a && !z || ed.doc.els[i].picked { continue }
+        ed.doc.edit(i)
+        if a { ed.doc.els[i].start_bind = .None }
+        if z { ed.doc.els[i].end_bind = .None }
+    }
+    ed.doc.remove(move at)
+    end_gesture(mut ed)
+}
+
+priv fn picked_with_labels(mut ed: Editor) -> Vec<Element> {
+    let out: Vec<Element> = []
+    for i in 0..ed.doc.els.len() {
+        let home = ed.doc.index_of(ed.doc.els[i].container.clone())
+        let along = if home is .Some(k) { ed.doc.els[k].picked } else { false }
+        if ed.doc.els[i].picked || along { out.push(ed.doc.els[i].clone()) }
+    }
+    out
+}
+
+/// Adds copies of `els` with fresh ids, `dx, dy` away, and selects them. Links among the copies
+/// point at the copies; links to anything else are dropped.
+priv fn add_copies(mut ed: Editor, els: Vec<Element>, dx: f64, dy: f64) {
+    let ids: Map<str, str> = Map.new()
+    let groups: Map<str, str> = Map.new()
+    for e in els {
+        ids.insert(e.id.clone(), ed.doc.new_id())
+        for g in e.groups {
+            if !groups.contains_str(g) { groups.insert(g.clone(), ed.doc.new_id()) }
+        }
+    }
+    for e in els {
+        let c = e.clone()
+        c.id = ids.get_str(e.id) ?? ""
+        c.slot = NO_SLOT
+        c.version = 1
+        c.seed = ed.doc.random_u32()
+        c.x += dx
+        c.y += dy
+        c.bound = []
+        c.container = ids.get_str(e.container) ?? ""
+        c.start_bind = rebound(e.start_bind, ids)
+        c.end_bind = rebound(e.end_bind, ids)
+        for g in mut c.groups { g = groups.get_str(g) ?? "" }
+        c.picked = c.container == ""
+        let _ = ed.doc.add(move c)
+    }
+}
+
+priv fn rebound(b: Option<Binding>, ids: Map<str, str>) -> Option<Binding> {
+    let .Some(old) = b else { return .None }
+    let .Some(id) = ids.get_cloned_str(old.id) else { return .None }
+    .Some(Binding { id, rest: old.rest.clone() })
+}
+
+/// Alt-drag: leaves copies behind at the old place and goes on dragging the originals.
+priv fn leave_copies(mut ed: Editor) {
+    let els = picked_with_labels(mut ed)
+    let was = ed.picked()
+    add_copies(mut ed, els, 0.0, 0.0)
+    ed.pick_none()
+    for i in was { ed.doc.els[i].picked = true }
+}
+
+/// Adds clipboard elements centred on the pointer, or on the screen if the pointer is outside.
+/// Returns false when `text` holds no drawing.
+pub fn Editor.paste(mut ed: Editor, text: str) -> bool {
+    let els = read_clipboard(text)
+    if els.len() == 0 { return false }
+    if ed.busy() { ed.cancel() }
+    let b = els[0].bounds()
+    for e in els { b = b.join(e.bounds()) }
+    let on_screen = Aabb.new(0.0, 0.0, ed.vw, ed.vh).contains(ed.pointer)
+    let at = ed.world(if on_screen { ed.pointer } else { Pt.new(ed.vw / 2.0, ed.vh / 2.0) })
+    let c = b.center()
+    ed.pick_none()
+    ed.tool = .Select
+    add_copies(mut ed, els, at.x - c.x, at.y - c.y)
+    end_gesture(mut ed)
+    ed.view_stamp += 1
+    true
+}
+
+/// Adds plain text as a text element at the pointer.
+pub fn Editor.paste_plain(mut ed: Editor, text: str) {
+    if ed.is_editing() {
+        ed.type_text(text)
+        return
+    }
+    if std.text.trim(text).len() == 0 { return }
+    if ed.busy() { ed.cancel() }
+    ed.tool = .Select
+    begin_text_at(mut ed, ed.world(ed.pointer))
+    ed.type_text(text)
+    ed.finish_text()
+}
+
+/// Moves picked elements in the z-order. Labels go with their containers.
+priv fn restack(mut ed: Editor, c: Command) {
+    let n = ed.doc.els.len()
+    let up: Vec<bool> = []
+    for i in 0..n {
+        let home = ed.doc.index_of(ed.doc.els[i].container.clone())
+        up.push(ed.doc.els[i].picked || (if home is .Some(k) { ed.doc.els[k].picked } else { false }))
+    }
+    let order: Vec<u64> = []
+    match c {
+        .Front => {
+            for i in 0..n { if !up[i] { order.push(i) } }
+            for i in 0..n { if up[i] { order.push(i) } }
+        }
+        .Back => {
+            for i in 0..n { if up[i] { order.push(i) } }
+            for i in 0..n { if !up[i] { order.push(i) } }
+        }
+        .Forward => {
+            // Each run of picked elements steps over the next other one and its label.
+            for i in 0..n { order.push(i) }
+            let i = n
+            while i > 0 {
+                i -= 1
+                if !up[order[i]] || i + 1 >= n || up[order[i + 1]] { continue }
+                let at = i
+                let steps: u64 = if i + 2 < n && labels(ed.doc, order[i + 2], order[i + 1]) { 2 } else { 1 }
+                for _ in 0..steps {
+                    order.swap(at, at + 1)
+                    at += 1
+                }
+            }
+        }
+        _ => {
+            for i in 0..n { order.push(i) }
+            for i in 1..n {
+                if !up[order[i]] || up[order[i - 1]] { continue }
+                let at = i
+                let steps: u64 = if i >= 2 && labels(ed.doc, order[i - 1], order[i - 2]) { 2 } else { 1 }
+                for _ in 0..steps {
+                    order.swap(at, at - 1)
+                    at -= 1
+                }
+            }
+        }
+    }
+    ed.doc.reorder(move order)
+    end_gesture(mut ed)
+}
+
+priv fn labels(d: Doc, t: u64, shape: u64) -> bool { d.els[t].container != "" && d.els[t].container == d.els[shape].id }
+
+priv fn group(mut ed: Editor) {
+    let which = ed.picked()
+    if which.len() < 2 { return }
+    let id = ed.doc.new_id()
+    for i in 0..ed.doc.els.len() {
+        let home = ed.doc.index_of(ed.doc.els[i].container.clone())
+        let along = if home is .Some(k) { ed.doc.els[k].picked } else { false }
+        if ed.doc.els[i].picked || along {
+            ed.doc.edit(i)
+            ed.doc.els[i].groups.push(id.clone())
+        }
+    }
+    end_gesture(mut ed)
+}
+
+priv fn ungroup(mut ed: Editor) {
+    let outer: Vec<str> = []
+    for e in ed.doc.els {
+        let n = e.groups.len()
+        if e.picked && n > 0 && !outer.contains(e.groups[n - 1]) { outer.push(e.groups[n - 1].clone()) }
+    }
+    if outer.len() == 0 { return }
+    for i in 0..ed.doc.els.len() {
+        let n = ed.doc.els[i].groups.len()
+        if n > 0 && outer.contains(ed.doc.els[i].groups[n - 1]) {
+            ed.doc.edit(i)
+            ed.doc.els[i].groups.truncate(n - 1)
+        }
+    }
+    end_gesture(mut ed)
+}
+
+/// Moves the selection by `dx, dy` world units as one undo step.
+pub fn Editor.nudge(mut ed: Editor, dx: f64, dy: f64) {
+    if ed.picked().len() == 0 { return }
+    begin_move(mut ed)
+    move_by(mut ed, Pt.new(0.0, 0.0), Pt.new(dx, dy), Mods {})
+    end_gesture(mut ed)
+    ed.view_stamp += 1
+}
+
+/// A key that is not text. Returns whether it did something.
+pub fn Editor.key(mut ed: Editor, k: Key, m: Mods) -> bool {
+    if ed.mode is .Editing { ix, .. } {
+        text_key(mut ed, ix, k, m)
+        ed.view_stamp += 1
+        return true
+    }
+    if ed.mode is .Pointing { ix } && k is .Enter {
+        finish_points(mut ed, ix, false)
+        ed.view_stamp += 1
+        return true
+    }
+    let step = if m.shift { 5.0 } else { 1.0 }
+    match k {
+        .Esc => ed.cancel()
+        .Backspace | .Delete => ed.run(.Delete)
+        .Left => ed.nudge(-step, 0.0)
+        .Right => ed.nudge(step, 0.0)
+        .Up => ed.nudge(0.0, -step)
+        .Down => ed.nudge(0.0, step)
+        .Enter => {
+            let .Some(i) = ed.single() else { return false }
+            let kind = ed.doc.els[i].kind
+            if kind is .Text { ed.edit_text(i) }
+            else if kind.is_box() || kind is .Arrow { ed.edit_label(i) }
+            else { return false }
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn text_key(mut ed: Editor, ix: u64, k: Key, m: Mods) {
+    let s = ed.doc.els[ix].original.clone()
+    let (lo, hi) = span(ed)
+    match k {
+        .Esc => {
+            ed.finish_text()
+            return
+        }
+        .Enter => {
+            if m.cmd { ed.finish_text() } else { ed.type_text("\n") }
+            return
+        }
+        .Tab => {
+            ed.type_text("    ")
+            return
+        }
+        .Backspace => {
+            if lo == hi {
+                ed.anchor = if m.cmd { line_start(s, ed.caret) } else if m.alt { word_left(s, ed.caret) } else { prev_char(s, ed.caret) }
+            }
+            ed.type_text("")
+            return
+        }
+        .Delete => {
+            if lo == hi { ed.anchor = next_char(s, ed.caret) }
+            ed.type_text("")
+            return
+        }
+        .Left => {
+            ed.caret = if m.cmd { line_start(s, ed.caret) }
+            else if m.alt { word_left(s, ed.caret) }
+            else if lo != hi && !m.shift { lo }
+            else { prev_char(s, ed.caret) }
+        }
+        .Right => {
+            ed.caret = if m.cmd { line_end(s, ed.caret) }
+            else if m.alt { word_right(s, ed.caret) }
+            else if lo != hi && !m.shift { hi }
+            else { next_char(s, ed.caret) }
+        }
+        .Home => ed.caret = line_start(s, ed.caret)
+        .End => ed.caret = line_end(s, ed.caret)
+        .Up | .Down => {
+            let e = ed.doc.els[ix]
+            let line = e.font_size * e.line_height
+            let at = caret_pt(e, wrapped_at(e.original, e.text, ed.caret))
+            let y = at.y + line * (if k is .Up { -0.5 } else { 1.5 })
+            let to = if y < 0.0 { 0 } else if y > e.h { s.len() } else { typed_at(e.original, e.text, byte_near(e, Pt.new(at.x, y))) }
+            ed.caret = to
+        }
+    }
+    if !m.shift { ed.anchor = ed.caret }
+}
+
+priv fn word_left(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && (s.byte(i - 1) == ' ' || s.byte(i - 1) == '\n') { i -= 1 }
+    while i > 0 && s.byte(i - 1) != ' ' && s.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+priv fn word_right(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\n') { i += 1 }
+    while i < s.len() && s.byte(i) != ' ' && s.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// Typed characters: text while typing, otherwise a tool shortcut.
+pub fn Editor.text(mut ed: Editor, s: str) {
+    if ed.is_editing() {
+        ed.type_text(s)
+        return
+    }
+    if s == "q" || s == "Q" {
+        ed.locked = !ed.locked
+        ed.view_stamp += 1
+        return
+    }
+    let t: Tool = match s {
+        "1" | "v" | "V" => .Select
+        "2" | "r" | "R" => .Rect
+        "3" | "d" | "D" => .Diamond
+        "4" | "o" | "O" => .Ellipse
+        "5" | "a" | "A" => .Arrow
+        "6" | "l" | "L" => .Line
+        "7" | "p" | "P" => .Pencil
+        "8" | "t" | "T" => .Text
+        "h" | "H" => .Hand
+        _ => return
+    }
+    ed.set_tool(t)
+}
+
+// ---- style ----
+
+/// The style the panel shows: that of the first picked element, or the one for new shapes.
+pub fn Editor.shown_style(ed: Editor) -> Style {
+    let s = ed.style
+    let at: Option<u64> = if ed.mode is .Editing { ix, .. } { .Some(ix) } else { .None }
+    if at is .None {
+        for i in 0..ed.doc.els.len() {
+            if ed.doc.els[i].picked {
+                at = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(i) = at else { return s }
+    let e = ed.doc.els[i]
+    let t = if e.kind is .Text { i } else { label_of(ed.doc, i) ?? i }
+    Style {
+        stroke: e.stroke, bg: e.bg, fill: e.fill, stroke_width: e.stroke_width, stroke_style: e.stroke_style
+        roughness: e.roughness, opacity: e.opacity, rounded: !(e.round is .Sharp)
+        arrow: if e.elbowed { .Elbow } else if e.round is .Sharp { .Sharp } else { .Round }
+        start_head: e.start_head, end_head: e.end_head
+        font_size: ed.doc.els[t].font_size, font_family: ed.doc.els[t].font_family, align: ed.doc.els[t].align
+    }
+}
+
+/// Changes the style of new shapes and of the selection. One click is one undo step.
+pub fn Editor.restyle(mut ed: Editor, s: StyleEdit) {
+    ed.view_stamp += 1
+    match s {
+        .Stroke(c) => ed.style.stroke = c
+        .Background(c) => ed.style.bg = c
+        .Fill(f) => ed.style.fill = f
+        .Width(w) => ed.style.stroke_width = w
+        .Line(l) => ed.style.stroke_style = l
+        .Rough(r) => ed.style.roughness = r
+        .Opacity(o) => ed.style.opacity = o
+        .Rounded(r) => ed.style.rounded = r
+        .Arrow(a) => ed.style.arrow = a
+        .StartHead(h) => ed.style.start_head = h
+        .EndHead(h) => ed.style.end_head = h
+        .FontSize(v) => ed.style.font_size = v
+        .Font(f) => ed.style.font_family = f
+        .TextAlign(a) => ed.style.align = a
+    }
+    let typing = ed.mode is .Editing { .. }
+    if ed.busy() && !typing { return }
+    let which = ed.picked()
+    if ed.mode is .Editing { ix, .. } && !which.contains(ix) { which.push(ix) }
+    for i in which { apply_style(mut ed, i, s) }
+    if !typing { end_gesture(mut ed) }
+}
+
+priv fn apply_style(mut ed: Editor, i: u64, s: StyleEdit) {
+    let kind = ed.doc.els[i].kind
+    if s is .FontSize(_) | .Font(_) | .TextAlign(_) {
+        let t = if kind is .Text { i } else { label_of(ed.doc, i) ?? ed.doc.els.len() }
+        if t >= ed.doc.els.len() { return }
+        ed.doc.edit(t)
+        match s {
+            .FontSize(v) => ed.doc.els[t].font_size = v
+            .Font(f) => ed.doc.els[t].font_family = f
+            .TextAlign(a) => ed.doc.els[t].align = a
+            _ => {}
+        }
+        layout_text(mut ed.doc, t)
+        return
+    }
+    ed.doc.reshape(i)
+    match s {
+        .Stroke(c) => {
+            ed.doc.els[i].stroke = c
+            if label_of(ed.doc, i) is .Some(t) {
+                ed.doc.edit(t)
+                ed.doc.els[t].stroke = c
+            }
+        }
+        .Background(c) => if !(kind is .Text) { ed.doc.els[i].bg = c }
+        .Fill(f) => ed.doc.els[i].fill = f
+        .Width(w) => ed.doc.els[i].stroke_width = w
+        .Line(l) => ed.doc.els[i].stroke_style = l
+        .Rough(r) => ed.doc.els[i].roughness = r
+        .Opacity(o) => {
+            ed.doc.els[i].opacity = o
+            if label_of(ed.doc, i) is .Some(t) {
+                ed.doc.edit(t)
+                ed.doc.els[t].opacity = o
+            }
+        }
+        .Rounded(r) => match kind {
+            .Rect => ed.doc.els[i].round = if r { .Adaptive } else { .Sharp }
+            .Diamond | .Line => ed.doc.els[i].round = if r { .Proportional } else { .Sharp }
+            _ => {}
+        }
+        .Arrow(a) => if kind is .Arrow { set_arrow_type(mut ed, i, a) }
+        .StartHead(h) => if kind is .Arrow { ed.doc.els[i].start_head = h }
+        .EndHead(h) => if kind is .Arrow { ed.doc.els[i].end_head = h }
+        _ => {}
+    }
+}
+
+priv fn set_arrow_type(mut ed: Editor, i: u64, a: ArrowType) {
+    let was = ed.doc.els[i].elbowed
+    ed.doc.els[i].round = if a is .Round { .Proportional } else { .Sharp }
+    let now = a is .Elbow
+    if was == now { return }
+    ed.doc.els[i].elbowed = now
+    let (sa, sb) = bound_shapes(mut ed, i)
+    let pts = world_points(ed.doc.els[i])
+    let first = pts[0]
+    let last = pts[pts.len() - 1]
+    let ends: Vec<Pt> = [first, last]
+    let start: Option<(u64, Aim)> = if sa is .Some(k) { .Some((k, new_aim(ed.doc.els[k], first, now))) } else { .None }
+    let end: Option<(u64, Aim)> = if sb is .Some(k) { .Some((k, new_aim(ed.doc.els[k], last, now))) } else { .None }
+    solve_ends(ed.doc, now, mut ends, start, end)
+    set_world_points(mut ed.doc.els[i], ends)
+}

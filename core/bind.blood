@@ -1,0 +1,210 @@
+/// Arrow ends that stay attached to shapes, and routes for elbow arrows.
+///
+/// A bound end aims at a fixed spot of its shape (`ratio`) and stops `gap` short of the outline.
+/// Both are worked out from the drawing itself when a drag begins, so a file from any version of
+/// Excalidraw follows its shapes, whatever its binding fields say.
+namespace blooddraw.core
+
+/// Space an arrow leaves before the shape it points at.
+pub const BIND_GAP: f64 = 5.0
+
+@derive(Copy, Eq, Show)
+pub struct Aim { pub ratio: Pt, pub gap: f64 }
+
+priv fn ratio_pt(s: Element, r: Pt) -> Pt { s.to_world(Pt.new(r.x * s.w, r.y * s.h)) }
+
+/// Where the line from `from` to the aim spot meets the outline grown by the gap.
+pub fn aim_point(s: Element, from: Pt, aim: Aim) -> Pt {
+    let to = ratio_pt(s, aim.ratio)
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    if shape_dist(s, s.to_local(from)) <= aim.gap { return to }
+    if shape_dist(s, s.to_local(to)) > aim.gap { return to }
+    for _ in 0..40 {
+        let t = (lo + hi) * 0.5
+        let q = Pt.new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+        if shape_dist(s, s.to_local(q)) > aim.gap { lo = t } else { hi = t }
+    }
+    Pt.new(from.x + (to.x - from.x) * hi, from.y + (to.y - from.y) * hi)
+}
+
+/// The aim that puts an end at `tip` when the arrow comes from `from`.
+pub fn aim_of(s: Element, from: Pt, tip: Pt) -> Aim {
+    let gap = shape_dist(s, s.to_local(tip))
+    let at = tip
+    if gap > 0.0 {
+        // Carry the arrow's line on into the shape and take the spot nearest the centre.
+        let c = s.center()
+        let dx = tip.x - from.x
+        let dy = tip.y - from.y
+        let len2 = dx * dx + dy * dy
+        if len2 > 0.0 {
+            let t = ((c.x - tip.x) * dx + (c.y - tip.y) * dy) / len2
+            if t > 0.0 {
+                let q = Pt.new(tip.x + dx * t, tip.y + dy * t)
+                if shape_dist(s, s.to_local(q)) <= 0.0 { at = q }
+            }
+        }
+    }
+    let l = s.to_local(at)
+    let w = if s.w.abs() < 1.0 { 1.0 } else { s.w }
+    let h = if s.h.abs() < 1.0 { 1.0 } else { s.h }
+    Aim { ratio: Pt.new(l.x / w, l.y / h), gap: if at == tip && gap > 0.0 { -1.0 } else { std.f64.max(gap, 0.0) } }
+}
+
+/// The new place of an end with aim `a`. An end whose line never reached the shape keeps its
+/// place relative to the shape instead.
+pub fn follow(s: Element, from: Pt, a: Aim) -> Pt { if a.gap < 0.0 { ratio_pt(s, a.ratio) } else { aim_point(s, from, a) } }
+
+/// The binding fields Excalidraw reads, old and new.
+pub fn binding_json(a: Aim) -> str {
+    let x = std.f64.clamp(a.ratio.x, -1.0, 2.0)
+    let y = std.f64.clamp(a.ratio.y, -1.0, 2.0)
+    // Excalidraw moves an exact half aside to keep its headings stable.
+    if x == 0.5 { x = 0.5001 }
+    if y == 0.5 { y = 0.5001 }
+    "\"focus\":0,\"gap\":${js_num(std.f64.max(a.gap, 0.0))},\"fixedPoint\":[${js_num(x)},${js_num(y)}],\"mode\":\"orbit\""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dir { Up, Right, Down, Left }
+
+priv fn Dir.step(d: Dir) -> Pt {
+    match d {
+        .Up => Pt { x: 0.0, y: -1.0 }
+        .Right => Pt { x: 1.0, y: 0.0 }
+        .Down => Pt { x: 0.0, y: 1.0 }
+        .Left => Pt { x: -1.0, y: 0.0 }
+    }
+}
+
+/// The side of `b` that `p` is on or nearest to.
+pub fn side_of(b: Aabb, p: Pt) -> Dir {
+    let c = b.center()
+    let x = (p.x - c.x) / std.f64.max(b.w(), 1.0)
+    let y = (p.y - c.y) / std.f64.max(b.h(), 1.0)
+    if x.abs() > y.abs() { if x > 0.0 { .Right } else { .Left } }
+    else if y > 0.0 { .Down } else { .Up }
+}
+
+priv const STUB: f64 = 24.0
+
+priv fn add_unique(mut v: Vec<f64>, x: f64) {
+    for a in v {
+        if (a - x).abs() < 0.01 { return }
+    }
+    v.push(x)
+}
+
+priv fn cuts(b: Option<Aabb>, p: Pt, q: Pt) -> bool {
+    let .Some(r) = b else { return false }
+    let s = r.grow(-0.5)
+    std.f64.min(p.x, q.x) < s.x1 && std.f64.max(p.x, q.x) > s.x0 && std.f64.min(p.y, q.y) < s.y1 && std.f64.max(p.y, q.y) > s.y0
+}
+
+/// A right-angled route from `a` to `b` that leaves and arrives square to the shapes in `box_a`
+/// and `box_b` and goes round them. Corners cost more than length, so it takes the fewest.
+pub fn elbow_route(a: Pt, da: Dir, box_a: Option<Aabb>, b: Pt, db: Dir, box_b: Option<Aabb>) -> Vec<Pt> {
+    let sa = da.step()
+    let sb = db.step()
+    let p = Pt.new(a.x + sa.x * STUB, a.y + sa.y * STUB)
+    let q = Pt.new(b.x + sb.x * STUB, b.y + sb.y * STUB)
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for v in [p.x, q.x, (a.x + b.x) * 0.5, (p.x + q.x) * 0.5] { add_unique(mut xs, v) }
+    for v in [p.y, q.y, (a.y + b.y) * 0.5, (p.y + q.y) * 0.5] { add_unique(mut ys, v) }
+    for o in [box_a, box_b] {
+        if o is .Some(r) {
+            add_unique(mut xs, r.x0 - STUB)
+            add_unique(mut xs, r.x1 + STUB)
+            add_unique(mut ys, r.y0 - STUB)
+            add_unique(mut ys, r.y1 + STUB)
+        }
+    }
+    let nx = xs.len()
+    let ny = ys.len()
+    // One node per grid point and direction of travel: 0 along x, 1 along y.
+    let count = nx * ny * 2
+    let cost: Vec<f64> = Vec.filled(count, std.f64.INFINITY)
+    let from: Vec<u64> = Vec.filled(count, count)
+    let done: Vec<bool> = Vec.filled(count, false)
+    let start: u64 = 0
+    let goal: u64 = 0
+    for i in 0..nx {
+        for j in 0..ny {
+            if (xs[i] - p.x).abs() < 0.01 && (ys[j] - p.y).abs() < 0.01 { start = (j * nx + i) * 2 }
+            if (xs[i] - q.x).abs() < 0.01 && (ys[j] - q.y).abs() < 0.01 { goal = (j * nx + i) * 2 }
+        }
+    }
+    if da is .Up | .Down { start += 1 }
+    if db is .Up | .Down { goal += 1 }
+    cost[start] = 0.0
+    while true {
+        let at = count
+        let best = std.f64.INFINITY
+        for k in 0..count {
+            if !done[k] && cost[k] < best {
+                best = cost[k]
+                at = k
+            }
+        }
+        if at == count || at == goal { break }
+        done[at] = true
+        let turn = at ^ 1
+        if cost[at] + 1000.0 < cost[turn] {
+            cost[turn] = cost[at] + 1000.0
+            from[turn] = at
+        }
+        let i = at / 2 % nx
+        let j = at / 2 / nx
+        let here = Pt.new(xs[i], ys[j])
+        let n = if at % 2 == 0 { nx } else { ny }
+        for k in 0..n {
+            let (ti, tj) = if at % 2 == 0 { (k, j) } else { (i, k) }
+            let there = Pt.new(xs[ti], ys[tj])
+            if there == here { continue }
+            // Doubling back over a stub would hide the arrowhead.
+            if at == start && (there.x - here.x) * sa.x + (there.y - here.y) * sa.y < 0.0 { continue }
+            let next = (tj * nx + ti) * 2 + at % 2
+            if next == goal && (here.x - there.x) * sb.x + (here.y - there.y) * sb.y < 0.0 { continue }
+            if cuts(box_a, here, there) || cuts(box_b, here, there) { continue }
+            let c = cost[at] + here.dist(there)
+            if c < cost[next] {
+                cost[next] = c
+                from[next] = at
+            }
+        }
+    }
+    let mid: Vec<Pt> = [b]
+    if std.f64.is_finite(cost[goal]) {
+        let k = goal
+        while k != count {
+            mid.push(Pt.new(xs[k / 2 % nx], ys[k / 2 / nx]))
+            k = from[k]
+        }
+    } else {
+        // Walled in: go straight across.
+        mid.push(Pt.new(b.x, (a.y + b.y) * 0.5))
+        mid.push(Pt.new(a.x, (a.y + b.y) * 0.5))
+    }
+    mid.push(a)
+    mid.reverse()
+    straighten(mid)
+}
+
+/// Drops repeated points and points in the middle of a straight run.
+priv fn straighten(pts: Vec<Pt>) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    for p in pts {
+        if out.len() > 0 && out[out.len() - 1].dist(p) < 0.01 { continue }
+        let n = out.len()
+        if n >= 2 {
+            let u = out[n - 2]
+            let v = out[n - 1]
+            if ((u.x - v.x).abs() < 0.01 && (v.x - p.x).abs() < 0.01) || ((u.y - v.y).abs() < 0.01 && (v.y - p.y).abs() < 0.01) { out.truncate(n - 1) }
+        }
+        out.push(p)
+    }
+    if out.len() == 1 { out.push(Pt.new(out[0].x + 0.01, out[0].y)) }
+    out
+}

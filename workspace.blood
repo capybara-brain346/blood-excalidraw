@@ -1,0 +1,4 @@
+/// `core` is pure (no capabilities, no `ui`); the root package is the native shell around it.
+Workspace {
+    members: [".", "core"]
+}

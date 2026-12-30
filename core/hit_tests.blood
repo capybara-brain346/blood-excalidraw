@@ -1,0 +1,79 @@
+/// Hit tests against shapes whose answer is known.
+namespace blooddraw.core
+
+priv fn some_shape(mut t: std.Tape, filled: bool) -> Element {
+    Element {
+        id: "a", kind: [Kind.Rect, Kind.Diamond, Kind.Ellipse][t.pick(3)]
+        x: t.pick(400).to_f64() - 200.0, y: t.pick(400).to_f64() - 200.0
+        w: 20.0 + t.pick(300).to_f64(), h: 20.0 + t.pick(300).to_f64(), angle: t.pick(628).to_f64() / 100.0
+        bg: if filled { Color.rgb(0xff0000) } else { Color.clear() }
+    }
+}
+
+/// A point on the shape's outline at `a` radians, scaled by `k` from the centre.
+priv fn on_shape(e: Element, a: f64, k: f64) -> Pt {
+    let c = std.f64.cos(a)
+    let s = std.f64.sin(a)
+    let hw = e.w / 2.0
+    let hh = e.h / 2.0
+    let r = match e.kind {
+        .Rect => 1.0 / std.f64.max(c.abs(), s.abs())
+        .Diamond => 1.0 / (c.abs() + s.abs())
+        _ => 1.0
+    }
+    e.to_world(Pt.new(hw + hw * c * r * k, hh + hh * s * r * k))
+}
+
+test "the outline is always hit" (seed: u64, mut t: std.Tape) {
+    let e = some_shape(mut t, t.pick(2) == 1)
+    assert e.hit(on_shape(e, t.pick(628).to_f64() / 100.0, 1.0), 1.0)
+}
+
+test "the inside is hit only when filled, the outside never" (seed: u64, mut t: std.Tape) {
+    let filled = t.pick(2) == 1
+    let e = some_shape(mut t, filled)
+    let a = t.pick(628).to_f64() / 100.0
+    assert e.hit(on_shape(e, a, 0.3), 1.0) == filled
+    assert !e.hit(on_shape(e, a, 1.6), 1.0)
+}
+
+test "bounds hold the whole outline" (seed: u64, mut t: std.Tape) {
+    let e = some_shape(mut t, false)
+    assert e.bounds().grow(0.001).contains(on_shape(e, t.pick(628).to_f64() / 100.0, 1.0))
+}
+
+test "to_local undoes to_world" (seed: u64, mut t: std.Tape) {
+    let e = some_shape(mut t, false)
+    let p = Pt.new(t.pick(500).to_f64(), t.pick(500).to_f64())
+    assert e.to_local(e.to_world(p)).dist(p) < 0.0001
+}
+
+test "the top element wins and locked ones are skipped" {
+    let d = Doc.new(1)
+    for id in ["a", "b", "c"] { let _ = d.add(Element { id: id.clone(), kind: .Rect, w: 100.0, h: 100.0, bg: Color.rgb(0xffffff) }) }
+    assert d.hit(Pt.new(50.0, 50.0), 0.0) == Option.Some(2u64)
+    d.els[2].locked = true
+    assert d.hit(Pt.new(50.0, 50.0), 0.0) == Option.Some(1u64)
+    assert d.hit(Pt.new(500.0, 50.0), 0.0) == Option<u64>.None
+}
+
+test "strokes keep the same ink for the same seed" (seed: u64, mut t: std.Tape) {
+    let e = some_shape(mut t, true)
+    e.fill = .Hachure
+    e.seed = t.pick(100000).to_u32() + 1
+    let a = Geo {}
+    let b = Geo {}
+    a.build(e)
+    b.build(e)
+    assert a.pass1 == b.pass1 && a.hatch1 == b.hatch1 && a.pass1.len() > 0
+}
+
+test "colors" {
+    assert Color.parse("#1e1e1e") == Option.Some(Color.rgb(0x1e1e1e))
+    assert Color.parse("#fff") == Option.Some(Color.rgb(0xffffff))
+    assert Color.parse("transparent") == Option.Some(Color.clear())
+    assert Color.parse("tomato") == Option<Color>.None
+    assert Color.rgb(0xffc9c9).css() == "#ffc9c9"
+    // Excalidraw's dark mode shows its white page as #121212.
+    assert Color.rgb(0xffffff).dark() == Color.rgb(0x121212)
+}

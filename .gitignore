@@ -1,0 +1,6 @@
+/build/
+/.blood/
+/.blood-*/
+*.o
+/blooddraw
+.DS_Store

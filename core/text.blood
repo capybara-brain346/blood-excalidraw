@@ -1,0 +1,149 @@
+/// Text size and wrapping, from advance tables generated out of the bundled fonts.
+namespace blooddraw.core
+
+@derive(Copy, Eq, Show)
+pub enum Face { Hand, Normal, Code }
+
+/// The bundled face that stands for an Excalidraw `fontFamily` number.
+pub fn Face.of(family: u64) -> Face {
+    match family {
+        1 | 5 => .Hand
+        3 | 8 => .Code
+        _ => .Normal
+    }
+}
+
+priv fn advance(f: Face, b: u8) -> f64 {
+    if b < ' ' || b > '~' { return 0.0 }
+    let i = (b - ' ').to_u64()
+    let v = match f {
+        .Hand => ADVANCE_HAND[i]
+        .Normal => ADVANCE_NORMAL[i]
+        .Code => ADVANCE_CODE[i]
+    }
+    v.to_f64() / 1000.0
+}
+
+/// The width in ems of `s[from..to]`. Characters past ASCII count as 0.6 em, or 1 em from the
+/// wide scripts on.
+pub fn text_ems(s: str, from: u64, to: u64, f: Face) -> f64 {
+    let w: f64 = 0.0
+    for i in from..to {
+        let b = s.byte(i)
+        if b < 128 { w += advance(f, b) }
+        else if b >= 0xE3 { w += 1.0 }
+        else if b >= 0xC0 { w += 0.6 }
+    }
+    w
+}
+
+pub fn text_width(s: str, size: f64, f: Face) -> f64 {
+    let best: f64 = 0.0
+    let at: u64 = 0
+    while at <= s.len() {
+        let end = line_end(s, at)
+        best = std.f64.max(best, text_ems(s, at, end, f) * size)
+        at = end + 1
+    }
+    best
+}
+
+/// Where the first baseline sits below the top of a line box `line_height` ems tall.
+pub fn baseline_ems(f: Face, line_height: f64) -> f64 {
+    let (up, down) = match f {
+        .Hand => (ASCENT_HAND, DESCENT_HAND)
+        .Normal => (ASCENT_NORMAL, DESCENT_NORMAL)
+        .Code => (ASCENT_CODE, DESCENT_CODE)
+    }
+    (line_height - (up + down)) / 2.0 + up
+}
+
+/// The byte index of the newline at or after `at`, or the end.
+pub fn line_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) != '\n' { i += 1 }
+    i
+}
+
+pub fn line_start(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && s.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+pub fn line_count(s: str) -> u64 {
+    let n: u64 = 1
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' { n += 1 }
+    }
+    n
+}
+
+pub fn prev_char(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 {
+        i -= 1
+        if s.byte(i) & 0xC0 != 0x80 { break }
+    }
+    i
+}
+
+pub fn next_char(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        i += 1
+        if i == s.len() || s.byte(i) & 0xC0 != 0x80 { break }
+    }
+    i
+}
+
+/// Breaks `s` at spaces so no line is wider than `width`. A word that is too long on its own is
+/// cut between characters.
+pub fn wrap_text(s: str, width: f64, size: f64, f: Face) -> str {
+    let out: str = ""
+    let room = std.f64.max(width, size) / size
+    let at: u64 = 0
+    while at <= s.len() {
+        let end = line_end(s, at)
+        if at > 0 { out.push("\n") }
+        wrap_line(s, at, end, room, f, mut out)
+        at = end + 1
+    }
+    out
+}
+
+priv fn wrap_line(s: str, from: u64, to: u64, room: f64, f: Face, mut out: str) {
+    let used: f64 = 0.0
+    let at = from
+    while at < to {
+        // A word with the spaces before it.
+        let word = at
+        while word < to && s.byte(word) == ' ' { word += 1 }
+        let end = word
+        while end < to && s.byte(end) != ' ' { end += 1 }
+        let gap = text_ems(s, at, word, f)
+        let wide = text_ems(s, word, end, f)
+        if used + gap + wide <= room + 0.0001 {
+            out.push(s[at..end])
+            used += gap + wide
+        } else {
+            if used > 0.0 {
+                out.push("\n")
+                used = 0.0
+            }
+            let i = word
+            while i < end {
+                let n = next_char(s, i)
+                let w = text_ems(s, i, n, f)
+                if used > 0.0 && used + w > room { 
+                    out.push("\n")
+                    used = 0.0
+                }
+                out.push(s[i..n])
+                used += w
+                i = n
+            }
+        }
+        at = end
+    }
+}

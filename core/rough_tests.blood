@@ -1,0 +1,131 @@
+/// The port against the output of the real Rough.js (`rough_golden_tests.blood`).
+namespace blooddraw.core
+
+priv fn numbers(ops: Vec<Op>, mut out: Vec<f64>) {
+    for op in ops {
+        match op {
+            .Move { p } | .Line { p } => push_pt(mut out, p)
+            .Curve { c1, c2, p } => {
+                push_pt(mut out, c1)
+                push_pt(mut out, c2)
+                push_pt(mut out, p)
+            }
+        }
+    }
+}
+
+priv fn push_pt(mut out: Vec<f64>, p: Pt) {
+    out.push(p.x)
+    out.push(p.y)
+}
+
+priv fn close(got: Vec<f64>, want: Vec<f64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if (got[i] - want[i]).abs() > 0.000001 { return false }
+    }
+    true
+}
+
+priv fn corners(w: f64, h: f64) -> [Pt; 4] { [Pt.new(0.0, 0.0), Pt.new(w, 0.0), Pt.new(w, h), Pt.new(0.0, h)] }
+
+test "rectangles match Rough.js" {
+    let r = Rough.new(RoughOptions { preserve_vertices: true }, 1234567)
+    let ops: Vec<Op> = []
+    r.linear_path(corners(240.0, 130.0), true, mut ops)
+    let got: Vec<f64> = []
+    numbers(ops, mut got)
+    assert close(got, golden_rect())
+
+    let loose = Rough.new(RoughOptions { roughness: 2.0 }, 2094828373)
+    let ops2: Vec<Op> = []
+    loose.linear_path(corners(640.0, 80.0), true, mut ops2)
+    let got2: Vec<f64> = []
+    numbers(ops2, mut got2)
+    assert close(got2, golden_rect_loose())
+}
+
+test "hachure and cross-hatch match Rough.js" {
+    let r = Rough.new(RoughOptions { preserve_vertices: true, hachure_gap: 8.0 }, 77)
+    let ops: Vec<Op> = []
+    let fill: Vec<Op> = []
+    r.linear_path(corners(90.0, 70.0), true, mut ops)
+    r.hachure(corners(90.0, 70.0), false, mut fill)
+    let got: Vec<f64> = []
+    numbers(fill, mut got)
+    numbers(ops, mut got)
+    assert close(got, golden_rect_hachure())
+
+    let x = Rough.new(RoughOptions { roughness: 2.0, hachure_gap: 8.0 }, 991)
+    let ops2: Vec<Op> = []
+    let fill2: Vec<Op> = []
+    x.linear_path(corners(60.0, 50.0), true, mut ops2)
+    x.hachure(corners(60.0, 50.0), true, mut fill2)
+    let got2: Vec<f64> = []
+    numbers(fill2, mut got2)
+    numbers(ops2, mut got2)
+    assert close(got2, golden_rect_cross())
+}
+
+test "solid fills match Rough.js" {
+    let r = Rough.new(RoughOptions { preserve_vertices: true }, 5)
+    let ops: Vec<Op> = []
+    let poly: Vec<Pt> = []
+    r.linear_path(corners(90.0, 70.0), true, mut ops)
+    r.solid_polygon(corners(90.0, 70.0), mut poly)
+    let got: Vec<f64> = []
+    for p in poly { push_pt(mut got, p) }
+    numbers(ops, mut got)
+    assert close(got, golden_rect_solid())
+}
+
+test "ellipses match Rough.js" {
+    let r = Rough.new(RoughOptions { preserve_vertices: true, curve_fitting: 1.0 }, 424242)
+    let params = r.ellipse_params(160.0, 90.0)
+    let ops: Vec<Op> = []
+    let core: Vec<Pt> = []
+    r.ellipse(Pt.new(80.0, 45.0), params, mut ops, mut core)
+    let got: Vec<f64> = []
+    numbers(ops, mut got)
+    assert close(got, golden_ellipse())
+
+    let h = Rough.new(RoughOptions { preserve_vertices: true, curve_fitting: 1.0, hachure_gap: 8.0 }, 31337)
+    let hp = h.ellipse_params(80.0, 60.0)
+    let ops2: Vec<Op> = []
+    let ring: Vec<Pt> = []
+    h.ellipse(Pt.new(40.0, 30.0), hp, mut ops2, mut ring)
+    let fill: Vec<Op> = []
+    h.hachure(ring, false, mut fill)
+    let got2: Vec<f64> = []
+    numbers(fill, mut got2)
+    numbers(ops2, mut got2)
+    assert close(got2, golden_ellipse_hachure())
+}
+
+test "curves and paths match Rough.js" {
+    let r = Rough.new(RoughOptions { preserve_vertices: true }, 98765)
+    let ops: Vec<Op> = []
+    r.curve([Pt.new(0.0, 0.0), Pt.new(60.0, 40.0), Pt.new(130.0, -20.0), Pt.new(200.0, 10.0)], mut ops)
+    let got: Vec<f64> = []
+    numbers(ops, mut got)
+    assert close(got, golden_curve())
+
+    let p = Rough.new(RoughOptions { preserve_vertices: true }, 4711)
+    let ops2: Vec<Op> = []
+    let k = 2.0 / 3.0
+    p.path(Pt.new(20.0, 0.0), [
+        .Line { p: Pt.new(80.0, 0.0) },
+        .Curve { c1: Pt.new(80.0 + k * 20.0, 0.0), c2: Pt.new(100.0, 20.0 - k * 20.0), p: Pt.new(100.0, 20.0) },
+        .Line { p: Pt.new(100.0, 60.0) },
+    ], mut ops2)
+    let got2: Vec<f64> = []
+    numbers(ops2, mut got2)
+    assert close(got2, golden_path())
+
+    let d = Rough.new(RoughOptions { preserve_vertices: true, single_stroke: true }, 8)
+    let ops3: Vec<Op> = []
+    d.linear_path([Pt.new(0.0, 0.0), Pt.new(120.0, 30.0), Pt.new(150.0, 90.0)], false, mut ops3)
+    let got3: Vec<f64> = []
+    numbers(ops3, mut got3)
+    assert close(got3, golden_dashed())
+}

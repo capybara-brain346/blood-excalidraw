@@ -1,0 +1,6 @@
+/// Everything that decides what BloodDraw does. `caps: []` makes the compiler refuse any file,
+/// clock, network or window access in here.
+Package {
+    name: "blooddraw.core"
+    caps: []
+}

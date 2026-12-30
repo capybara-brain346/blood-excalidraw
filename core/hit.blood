@@ -1,0 +1,113 @@
+/// Which element is under a point, and how far a point is from an outline.
+namespace blooddraw.core
+
+/// The clean centre line of a linear or freehand element, in its own coordinates.
+pub fn centre_line(e: Element, mut out: Vec<Pt>) {
+    if e.points.len() < 2 || e.kind is .Freedraw || e.elbowed || e.round is .Sharp {
+        for p in e.points { out.push(p) }
+        return
+    }
+    let steps: Vec<Op> = []
+    smooth_steps(e.points, mut steps)
+    flatten(steps, mut out)
+}
+
+pub fn poly_dist(p: Pt, pts: [Pt], closed: bool) -> f64 {
+    if pts.len == 0 { return std.f64.INFINITY }
+    let best = p.dist(pts[0])
+    for i in 1..pts.len { best = std.f64.min(best, p.seg_dist(pts[i - 1], pts[i])) }
+    if closed { best = std.f64.min(best, p.seg_dist(pts[pts.len - 1], pts[0])) }
+    best
+}
+
+pub fn point_in_polygon(p: Pt, pts: [Pt]) -> bool {
+    let inside = false
+    let j = if pts.len == 0 { 0 } else { pts.len - 1 }
+    for i in 0..pts.len {
+        let a = pts[i]
+        let b = pts[j]
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = !inside }
+        j = i
+    }
+    inside
+}
+
+/// Signed distance from `p`, in the element's own coordinates, to the outline of a box shape:
+/// negative inside.
+pub fn shape_dist(e: Element, p: Pt) -> f64 {
+    let hw = e.w.abs() / 2.0
+    let hh = e.h.abs() / 2.0
+    let x = (p.x - e.w / 2.0).abs()
+    let y = (p.y - e.h / 2.0).abs()
+    match e.kind {
+        .Ellipse => {
+            if hw < 0.5 || hh < 0.5 { return std.f64.hypot(std.f64.max(x - hw, 0.0), std.f64.max(y - hh, 0.0)) }
+            let k = std.f64.hypot(x / hw, y / hh)
+            if k < 0.000001 { return -std.f64.min(hw, hh) }
+            // One Newton step along the gradient: exact on the outline, and close near it.
+            k * (k - 1.0) / std.f64.hypot(x / (hw * hw), y / (hh * hh))
+        }
+        .Diamond => {
+            let d = Pt.new(x, y).seg_dist(Pt.new(hw, 0.0), Pt.new(0.0, hh))
+            if x * hh + y * hw <= hw * hh { -d } else { d }
+        }
+        _ => {
+            let r = std.f64.min(corner_radius(e.round, std.f64.min(e.w.abs(), e.h.abs())), std.f64.min(hw, hh))
+            let qx = x - hw + r
+            let qy = y - hh + r
+            std.f64.hypot(std.f64.max(qx, 0.0), std.f64.max(qy, 0.0)) + std.f64.min(std.f64.max(qx, qy), 0.0) - r
+        }
+    }
+}
+
+/// `p` in the coordinates `e` stores its shape in.
+pub fn Element.to_local(e: Element, p: Pt) -> Pt {
+    let q = p.rotate(e.center(), -e.angle)
+    Pt { x: q.x - e.x, y: q.y - e.y }
+}
+
+/// A point of the element's own coordinates, in the world.
+pub fn Element.to_world(e: Element, p: Pt) -> Pt { Pt { x: p.x + e.x, y: p.y + e.y }.rotate(e.center(), e.angle) }
+
+/// Whether world point `p` touches `e`, allowing `slack` world units. An unfilled shape is hit
+/// only on its outline, so what lies inside it stays reachable.
+pub fn Element.hit(e: Element, p: Pt, slack: f64) -> bool {
+    let q = e.to_local(p)
+    let reach = slack + e.stroke_width / 2.0
+    match e.kind {
+        .Rect | .Diamond | .Ellipse => {
+            let d = shape_dist(e, q)
+            if has_fill(e) { d <= reach } else { d.abs() <= reach }
+        }
+        .Line | .Arrow | .Freedraw => {
+            let line: Vec<Pt> = []
+            centre_line(e, mut line)
+            let wide = if e.kind is .Freedraw { slack + e.stroke_width * 2.0 } else { reach }
+            poly_dist(q, line, false) <= wide || (has_fill(e) && point_in_polygon(q, line))
+        }
+        .Text | .Other => e.local_box().grow(slack / 2.0).contains(q)
+    }
+}
+
+/// The topmost element at `p`, skipping locked ones.
+pub fn Doc.hit(mut d: Doc, p: Pt, slack: f64) -> Option<u64> {
+    d.refresh()
+    let i = d.els.len()
+    while i > 0 {
+        i -= 1
+        if d.boxes[i].grow(slack).contains(p) && !d.els[i].locked && d.els[i].hit(p, slack) { return .Some(i) }
+    }
+    .None
+}
+
+/// The topmost shape whose inside or edge is within `slack` of `p`.
+pub fn Doc.shape_at(mut d: Doc, p: Pt, slack: f64) -> Option<u64> {
+    d.refresh()
+    let i = d.els.len()
+    while i > 0 {
+        i -= 1
+        let e = d.els[i]
+        if e.kind.is_box() && !e.locked && d.boxes[i].grow(slack).contains(p) && shape_dist(e, e.to_local(p)) <= slack { return .Some(i) }
+    }
+    .None
+}

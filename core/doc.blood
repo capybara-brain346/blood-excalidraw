@@ -1,0 +1,314 @@
+/// The drawing and its undo history.
+///
+/// Every change goes through a transaction. `edit` keeps a copy of an element the first time a
+/// transaction touches it, so one drag is one undo step however many frames it took.
+namespace blooddraw.core
+
+pub enum Edit {
+    Insert { at: u64, el: Element }
+    /// The indices, ascending, and what was there.
+    Remove { at: Vec<u64>, els: Vec<Element> }
+    Replace { at: u64, before: Element, after: Element }
+    /// `order[i]` is the old index of the element now at `i`.
+    Reorder { order: Vec<u64> }
+}
+
+pub struct Doc {
+    pub els: Vec<Element> = []
+    /// The world box each element can put ink in, kept in step with `els`.
+    pub boxes: Vec<Aabb> = []
+    pub bg: Color = Color { r: 255, g: 255, b: 255 }
+    /// The file's fields other than `elements`, as raw JSON.
+    pub root: Vec<(str, str)> = []
+    /// Goes up with every change, undo and redo included.
+    pub stamp: u64 = 0
+    pub rng: Rng = Rng { state: 1 }
+    priv ids: Map<str, u64> = Map.new()
+    priv ids_ok: bool = false
+    priv open: Vec<Edit> = []
+    priv open_ids: Map<str, bool> = Map.new()
+    priv undos: Vec<Vec<Edit>> = []
+    priv redos: Vec<Vec<Edit>> = []
+    priv next_rev: u64 = 1
+    priv dirty: Vec<u64> = []
+    priv all_dirty: bool = true
+}
+
+pub fn Doc.new(seed: u32) -> Doc { Doc { rng: Rng.new(seed) } }
+
+/// A document around loaded elements, with no history.
+pub fn Doc.of(move els: Vec<Element>, seed: u32) -> Doc {
+    let d = Doc { els: move els, rng: Rng.new(seed) }
+    for e in mut d.els {
+        e.rev = d.next_rev
+        d.next_rev += 1
+    }
+    d.refresh()
+    d
+}
+
+pub fn Doc.random_u32(mut d: Doc) -> u32 { (d.rng.next() * 2147483647.0).to_u32() }
+
+/// A fresh 21-character id in Excalidraw's alphabet.
+pub fn Doc.new_id(mut d: Doc) -> str {
+    let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let s: str = ""
+    for _ in 0..21 { s.push_byte(abc.byte((d.rng.next() * 64.0).to_u64() % 64)) }
+    s
+}
+
+pub fn Doc.index_of(mut d: Doc, id: str) -> Option<u64> {
+    if id == "" { return .None }
+    if !d.ids_ok {
+        d.ids.clear()
+        for i in 0..d.els.len() { d.ids.insert(d.els[i].id.clone(), i) }
+        d.ids_ok = true
+    }
+    d.ids.lookup_str(id)
+}
+
+/// Brings `boxes` up to date. Cheap when nothing changed.
+pub fn Doc.refresh(mut d: Doc) {
+    if d.all_dirty {
+        d.boxes.clear()
+        for e in d.els { d.boxes.push(e.bounds().grow(e.ink_pad())) }
+        d.all_dirty = false
+        d.dirty.clear()
+        return
+    }
+    for i in d.dirty {
+        if i < d.els.len() { d.boxes[i] = d.els[i].bounds().grow(d.els[i].ink_pad()) }
+    }
+    d.dirty.clear()
+}
+
+/// Opens element `i` for change inside the current transaction.
+pub fn Doc.edit(mut d: Doc, i: u64) {
+    d.stamp += 1
+    d.dirty.push(i)
+    if d.open_ids.contains_str(d.els[i].id) { return }
+    d.open_ids.insert(d.els[i].id.clone(), true)
+    d.open.push(.Replace { at: i, before: d.els[i].clone(), after: d.els[i].clone() })
+}
+
+/// `edit` for a change to the outline itself, which redraws the strokes.
+pub fn Doc.reshape(mut d: Doc, i: u64) {
+    d.edit(i)
+    d.els[i].rev = d.next_rev
+    d.next_rev += 1
+}
+
+/// Puts `e` at `at` in the z-order.
+pub fn Doc.insert(mut d: Doc, at: u64, move e: Element) {
+    let el = move e
+    el.rev = d.next_rev
+    d.next_rev += 1
+    d.stamp += 1
+    d.open_ids.insert(el.id.clone(), true)
+    d.open.push(.Insert { at, el: el.clone() })
+    if at == d.els.len() && d.ids_ok { d.ids.insert(el.id.clone(), at) } else { d.ids_ok = false }
+    if at == d.els.len() && !d.all_dirty {
+        d.boxes.push(el.bounds().grow(el.ink_pad()))
+    } else {
+        d.all_dirty = true
+    }
+    put_at(mut d.els, at, move el)
+}
+
+pub fn Doc.add(mut d: Doc, move e: Element) -> u64 {
+    let at = d.els.len()
+    d.insert(at, move e)
+    at
+}
+
+/// Removes the elements at `at`, which must be ascending.
+pub fn Doc.remove(mut d: Doc, move at: Vec<u64>) {
+    if at.len() == 0 { return }
+    let gone: Vec<Element> = splice_out(mut d.els, at)
+    d.open.push(.Remove { at: move at, els: move gone })
+    structure_changed(mut d)
+}
+
+/// Applies a new z-order; `order[i]` is the current index of the element to put at `i`.
+pub fn Doc.reorder(mut d: Doc, move order: Vec<u64>) {
+    let same = true
+    for i in 0..order.len() {
+        if order[i] != i { same = false }
+    }
+    if same || order.len() != d.els.len() { return }
+    permute(mut d.els, order)
+    d.open.push(.Reorder { order: move order })
+    structure_changed(mut d)
+}
+
+priv fn structure_changed(mut d: Doc) {
+    d.stamp += 1
+    d.all_dirty = true
+    d.ids_ok = false
+}
+
+priv fn put_at(mut els: Vec<Element>, at: u64, move e: Element) {
+    els.push(move e)
+    let i = els.len() - 1
+    while i > at {
+        els.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+priv fn drop_at(mut els: Vec<Element>, at: u64) {
+    let _ = els.try_remove(at)
+}
+
+priv fn splice_out(mut els: Vec<Element>, at: Vec<u64>) -> Vec<Element> {
+    let gone: Vec<Element> = []
+    let kept: Vec<Element> = Vec.with_capacity(els.len())
+    let all: Vec<Element> = []
+    std.mem.swap(mut all, mut els)
+    let next: u64 = 0
+    let i: u64 = 0
+    for e in move all {
+        if next < at.len() && at[next] == i {
+            gone.push(move e)
+            next += 1
+        } else {
+            kept.push(move e)
+        }
+        i += 1
+    }
+    els = move kept
+    gone
+}
+
+priv fn splice_in(mut els: Vec<Element>, at: Vec<u64>, items: Vec<Element>) {
+    let out: Vec<Element> = Vec.with_capacity(els.len() + items.len())
+    let next: u64 = 0
+    let all: Vec<Element> = []
+    std.mem.swap(mut all, mut els)
+    for e in move all {
+        while next < at.len() && at[next] == out.len() {
+            out.push(shown(items[next]))
+            next += 1
+        }
+        out.push(move e)
+    }
+    while next < items.len() {
+        out.push(shown(items[next]))
+        next += 1
+    }
+    els = move out
+}
+
+priv fn permute(mut els: Vec<Element>, order: Vec<u64>) {
+    let next: Vec<Element> = Vec.with_capacity(els.len())
+    for from in order { next.push(els[from].clone()) }
+    els = move next
+}
+
+priv fn inverse(order: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(order.len(), 0u64)
+    for i in 0..order.len() { out[order[i]] = i }
+    out
+}
+
+pub fn Doc.in_change(d: Doc) -> bool { d.open.len() > 0 }
+
+/// Whether two states of one element would save and draw the same.
+priv fn same_state(a: Element, b: Element) -> bool {
+    a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.angle == b.angle && a.rev == b.rev && a.stroke == b.stroke &&
+        a.bg == b.bg && a.opacity == b.opacity && a.locked == b.locked && a.text == b.text && a.original == b.original &&
+        a.start_bind == b.start_bind && a.end_bind == b.end_bind && a.groups == b.groups && a.font_size == b.font_size &&
+        a.font_family == b.font_family && a.align == b.align && a.container == b.container
+}
+
+/// Ends the transaction as one undo step. Returns whether anything changed.
+pub fn Doc.commit(mut d: Doc) -> bool {
+    let open: Vec<Edit> = []
+    std.mem.swap(mut open, mut d.open)
+    d.open_ids.clear()
+    let step: Vec<Edit> = Vec.with_capacity(open.len())
+    let real = false
+    for ed in move open {
+        match move ed {
+            .Replace { at, before, after } => {
+                if d.index_of(before.id) is .Some(i) {
+                    if !same_state(before, d.els[i]) {
+                        real = true
+                        d.els[i].version = before.version + 1
+                    }
+                    step.push(.Replace { at, before, after: d.els[i].clone() })
+                } else {
+                    step.push(.Replace { at, before, after })
+                }
+            }
+            .Insert { at, el } => {
+                real = true
+                if d.index_of(el.id) is .Some(i) { step.push(.Insert { at, el: d.els[i].clone() }) }
+                else { step.push(.Insert { at, el }) }
+            }
+            .Remove { at, els } => {
+                real = true
+                step.push(.Remove { at, els })
+            }
+            .Reorder { order } => {
+                real = true
+                step.push(.Reorder { order })
+            }
+        }
+    }
+    if !real { return false }
+    d.undos.push(move step)
+    d.redos.clear()
+    true
+}
+
+/// Puts everything back as it was when the transaction began.
+pub fn Doc.cancel(mut d: Doc) {
+    let step: Vec<Edit> = []
+    std.mem.swap(mut step, mut d.open)
+    d.open_ids.clear()
+    apply(mut d, step, true)
+}
+
+pub fn Doc.can_undo(d: Doc) -> bool { d.undos.len() > 0 }
+
+pub fn Doc.can_redo(d: Doc) -> bool { d.redos.len() > 0 }
+
+pub fn Doc.undo_depth(d: Doc) -> u64 { d.undos.len() }
+
+pub fn Doc.undo(mut d: Doc) -> bool {
+    let .Some(step) = d.undos.try_pop() else { return false }
+    apply(mut d, step, true)
+    d.redos.push(move step)
+    true
+}
+
+pub fn Doc.redo(mut d: Doc) -> bool {
+    let .Some(step) = d.redos.try_pop() else { return false }
+    apply(mut d, step, false)
+    d.undos.push(move step)
+    true
+}
+
+/// Runs `step` forward or backward. What it brings back becomes the selection.
+priv fn apply(mut d: Doc, step: Vec<Edit>, back: bool) {
+    if step.len() == 0 { return }
+    for e in mut d.els { e.picked = false }
+    let n = step.len()
+    for k in 0..n {
+        let ed = step[if back { n - 1 - k } else { k }]
+        match ed {
+            .Insert { at, el } => if back { drop_at(mut d.els, at) } else { put_at(mut d.els, at, shown(el)) }
+            .Remove { at, els } => if back { splice_in(mut d.els, at, els) } else { let _ = splice_out(mut d.els, at) }
+            .Replace { at, before, after } => d.els[at] = if back { shown(before) } else { shown(after) }
+            .Reorder { order } => if back { permute(mut d.els, inverse(order)) } else { permute(mut d.els, order) }
+        }
+    }
+    structure_changed(mut d)
+}
+
+priv fn shown(e: Element) -> Element {
+    let c = e.clone()
+    c.picked = true
+    c
+}

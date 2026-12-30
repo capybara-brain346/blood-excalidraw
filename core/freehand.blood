@@ -1,0 +1,145 @@
+/// Freehand ink: input smoothing, speed-based width, and point reduction.
+///
+/// The width model is perfect-freehand's (MIT, (c) 2021 Stephen Ruiz) with Excalidraw's settings.
+/// Its outline polygon is replaced by round-ended segments, which the GPU draws directly.
+namespace blooddraw.core
+
+priv const SIZE_FACTOR: f64 = 4.25
+priv const THINNING: f64 = 0.6
+priv const PRESSURE_RATE: f64 = 0.275
+
+/// Drops points within `eps` of the line between the points kept around them
+/// (Ramer-Douglas-Peucker). The first and last point always stay.
+pub fn simplify(pts: [Pt], eps: f64) -> Vec<Pt> {
+    let keep = simplify_keep(pts, eps)
+    let out: Vec<Pt> = []
+    for i in 0..pts.len {
+        if keep[i] { out.push(pts[i]) }
+    }
+    out
+}
+
+/// Which of `pts` `simplify` keeps, so a caller can drop the matching pressures too.
+pub fn simplify_keep(pts: [Pt], eps: f64) -> Vec<bool> {
+    let n = pts.len
+    if n < 3 { return Vec.filled(n, true) }
+    let keep: Vec<bool> = Vec.filled(n, false)
+    keep[0] = true
+    keep[n - 1] = true
+    let work: Vec<(u64, u64)> = [(0, n - 1)]
+    while work.len() > 0 {
+        let (lo, hi) = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        if hi <= lo + 1 { continue }
+        let far: f64 = 0.0
+        let at = lo
+        for i in lo + 1..hi {
+            let d = pts[i].seg_dist(pts[lo], pts[hi])
+            if d > far {
+                far = d
+                at = i
+            }
+        }
+        if far > eps {
+            keep[at] = true
+            work.push((lo, at))
+            work.push((at, hi))
+        }
+    }
+    keep
+}
+
+priv fn ink_radius(size: f64, pressure: f64) -> f64 {
+    let t = 0.5 - THINNING * (0.5 - pressure)
+    std.f64.max(0.01, size * std.f64.sin(t * std.f64.PI / 2.0))
+}
+
+/// The pressure that gives radius `r`.
+priv fn pressure_for(size: f64, r: f64) -> f64 {
+    let t = std.f64.asin(std.f64.clamp(r / size, 0.0, 1.0)) * 2.0 / std.f64.PI
+    std.f64.clamp(0.5 - (0.5 - t) / THINNING, 0.0, 1.0)
+}
+
+/// Turns the raw input of a finished stroke into its smoothed line: the same ink from far fewer
+/// points. The pen's lag and speed are baked in, so drawing it again adds neither twice.
+pub fn settle_ink(mut e: Element, eps: f64) {
+    let ink: Vec<(Pt, f64)> = []
+    ink_points(e, mut ink)
+    let line: Vec<Pt> = []
+    for p in ink { line.push(p.0) }
+    let keep = simplify_keep(line, eps)
+    let size = e.stroke_width * SIZE_FACTOR
+    e.points.clear()
+    e.pressures.clear()
+    for i in 0..ink.len() {
+        if keep[i] {
+            e.points.push(ink[i].0)
+            e.pressures.push(pressure_for(size, ink[i].1))
+        }
+    }
+    e.simulate_pressure = false
+    e.follow = 1.0
+    e.extra = "\"strokeOptions\":{\"variability\":\"variable\",\"streamline\":0}"
+    e.normalize_points()
+}
+
+priv fn sped(p: f64, dist: f64, size: f64) -> f64 {
+    let sp = std.f64.min(1.0, dist / size)
+    let rp = std.f64.min(1.0, 1.0 - sp)
+    std.f64.min(1.0, p + (rp - p) * (sp * PRESSURE_RATE))
+}
+
+/// The stroke's centre points after streamlining, with the radius at each.
+pub fn ink_points(e: Element, mut out: Vec<(Pt, f64)>) {
+    let n = e.points.len()
+    if n == 0 { return }
+    let size = e.stroke_width * SIZE_FACTOR
+    let simulate = e.simulate_pressure || e.pressures.len() < n
+    if n == 1 {
+        out.push((e.points[0], ink_radius(size, 0.5)))
+        return
+    }
+    let mid: Vec<(Pt, f64, f64)> = [(e.points[0], if simulate { 0.25 } else { e.pressures[0] }, 0.0)]
+    for i in 1..n {
+        let prev = mid[mid.len() - 1].0
+        let q = e.points[i]
+        let at = if i == n - 1 { q } else { Pt.new(prev.x + (q.x - prev.x) * e.follow, prev.y + (q.y - prev.y) * e.follow) }
+        let d = prev.dist(at)
+        if d == 0.0 { continue }
+        mid.push((at, if simulate { 0.5 } else { e.pressures[i] }, d))
+    }
+    // Settle on the opening pressure from the first few points, so a stroke does not start fat.
+    let p = mid[0].1
+    for i in 0..std.num.min(mid.len(), 10) {
+        let now = if simulate { sped(p, mid[i].2, size) } else { mid[i].1 }
+        p = (p + now) / 2.0
+    }
+    for m in mid {
+        if simulate { p = sped(p, m.2, size) } else { p = m.1 }
+        out.push((m.0, ink_radius(size, p)))
+    }
+}
+
+priv fn build_freedraw(mut g: Geo, e: Element) {
+    if has_fill(e) {
+        let clean = simplify(e.points, 0.75)
+        if e.fill is .Solid {
+            set_fill(mut g, move clean)
+        } else {
+            let r = Rough.new(rough_options(e, false), e.seed)
+            add_hatch(mut g, e, mut r, clean)
+        }
+    }
+    let ink: Vec<(Pt, f64)> = []
+    ink_points(e, mut ink)
+    if ink.len() == 1 {
+        let (p, r) = ink[0]
+        g.pass1.push(line_seg(p, Pt.new(p.x + 0.01, p.y), r.to_f32()))
+        return
+    }
+    for i in 1..ink.len() {
+        let (a, ra) = ink[i - 1]
+        let (b, rb) = ink[i]
+        g.pass1.push(line_seg(a, b, ((ra + rb) * 0.5).to_f32()))
+    }
+}

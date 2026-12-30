@@ -1,0 +1,425 @@
+/// Moving, resizing, rotating and bending what is selected, with arrows and labels in tow.
+///
+/// Each frame starts again from the copies taken when the gesture began, so rounding never adds
+/// up and a drag back to the start is exact.
+namespace blooddraw.core
+
+/// Copies the picked elements, and finds the arrows that must follow them.
+priv fn snapshot(mut ed: Editor) {
+    ed.origs.clear()
+    let moving: Vec<u64> = []
+    for i in 0..ed.doc.els.len() {
+        let home = ed.doc.index_of(ed.doc.els[i].container.clone())
+        let along = if home is .Some(k) { ed.doc.els[k].picked } else { false }
+        if ed.doc.els[i].picked || along {
+            ed.origs.push((i, ed.doc.els[i].clone()))
+            moving.push(i)
+        }
+    }
+    collect_links(mut ed, moving)
+}
+
+/// Finds the arrows attached to any of `moving` that are not moving themselves.
+priv fn collect_links(mut ed: Editor, moving: Vec<u64>) {
+    ed.links = []
+    let still: Vec<bool> = Vec.filled(ed.doc.els.len(), true)
+    for i in moving { still[i] = false }
+    for i in 0..ed.doc.els.len() {
+        if !still[i] || !ed.doc.els[i].kind.is_linear() { continue }
+        let (a, b) = bound_shapes(mut ed, i)
+        let hit = if a is .Some(k) { !still[k] } else { false }
+        if b is .Some(k) && !still[k] { hit = true }
+        if !hit { continue }
+        let (start, end) = aims_of(ed.doc, i, a, b)
+        let label = label_of(ed.doc, i)
+        ed.links.push(Link { ix: i, orig: ed.doc.els[i].clone(), start, end, label })
+    }
+}
+
+priv fn bound_shapes(mut ed: Editor, i: u64) -> (Option<u64>, Option<u64>) {
+    let a = if ed.doc.els[i].start_bind is .Some(b) { b.id.clone() } else { "" }
+    let z = if ed.doc.els[i].end_bind is .Some(b) { b.id.clone() } else { "" }
+    (box_at(mut ed, a), box_at(mut ed, z))
+}
+
+priv fn box_at(mut ed: Editor, id: str) -> Option<u64> {
+    let .Some(k) = ed.doc.index_of(id) else { return .None }
+    // Text and unknown elements can be bound to as well; they act as rectangles.
+    if ed.doc.els[k].kind.has_points() { .None } else { .Some(k) }
+}
+
+/// What each end of arrow `i` aims at now.
+priv fn aims_of(d: Doc, i: u64, a: Option<u64>, b: Option<u64>) -> (Option<(u64, Aim)>, Option<(u64, Aim)>) {
+    let e = d.els[i]
+    let n = e.points.len()
+    if n < 2 { return (.None, .None) }
+    let first = e.to_world(e.points[0])
+    let last = e.to_world(e.points[n - 1])
+    let after = e.to_world(e.points[1])
+    let before = e.to_world(e.points[n - 2])
+    let start: Option<(u64, Aim)> = if a is .Some(k) { .Some((k, if e.elbowed { stuck(d.els[k], first) } else { aim_of(d.els[k], after, first) })) } else { .None }
+    let end: Option<(u64, Aim)> = if b is .Some(k) { .Some((k, if e.elbowed { stuck(d.els[k], last) } else { aim_of(d.els[k], before, last) })) } else { .None }
+    (start, end)
+}
+
+/// An aim that keeps its exact place on the shape.
+priv fn stuck(s: Element, p: Pt) -> Aim {
+    let q = s.to_local(p)
+    Aim { ratio: Pt.new(q.x / std.f64.max(s.w.abs(), 1.0), q.y / std.f64.max(s.h.abs(), 1.0)), gap: -1.0 }
+}
+
+/// The aim of an end dropped at `p` on or near `s`.
+priv fn new_aim(s: Element, p: Pt, elbowed: bool) -> Aim {
+    let gap = BIND_GAP + s.stroke_width / 2.0
+    if elbowed {
+        let b = s.bounds()
+        let c = b.center()
+        let flat = s.kind is .Rect
+        let tip = match side_of(b, p) {
+            .Up => Pt.new(if flat { std.f64.clamp(p.x, b.x0, b.x1) } else { c.x }, b.y0 - gap)
+            .Down => Pt.new(if flat { std.f64.clamp(p.x, b.x0, b.x1) } else { c.x }, b.y1 + gap)
+            .Left => Pt.new(b.x0 - gap, if flat { std.f64.clamp(p.y, b.y0, b.y1) } else { c.y })
+            .Right => Pt.new(b.x1 + gap, if flat { std.f64.clamp(p.y, b.y0, b.y1) } else { c.y })
+        }
+        return stuck(s, tip)
+    }
+    let c = s.center()
+    let q = p
+    let t: f64 = 0.0
+    while t < 1.0 && shape_dist(s, s.to_local(q)) > -1.0 {
+        t += 0.05
+        q = Pt.new(p.x + (c.x - p.x) * t, p.y + (c.y - p.y) * t)
+    }
+    let a = stuck(s, q)
+    Aim { ratio: a.ratio, gap }
+}
+
+/// Stores world points on a linear element, dropping its rotation.
+priv fn set_world_points(mut e: Element, pts: Vec<Pt>) {
+    e.angle = 0.0
+    e.x = pts[0].x
+    e.y = pts[0].y
+    e.points.clear()
+    for p in pts { e.points.push(Pt.new(p.x - e.x, p.y - e.y)) }
+    e.normalize_points()
+}
+
+priv fn world_points(e: Element) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    for p in e.points { out.push(e.to_world(p)) }
+    out
+}
+
+priv fn facing(from: Pt, to: Pt) -> Dir {
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    if dx.abs() >= dy.abs() { if dx >= 0.0 { .Right } else { .Left } } else if dy >= 0.0 { .Down } else { .Up }
+}
+
+/// Puts the ends of a linear element where their aims say, and routes an elbow arrow.
+priv fn solve_ends(d: Doc, elbowed: bool, mut pts: Vec<Pt>, start: Option<(u64, Aim)>, end: Option<(u64, Aim)>) {
+    let n = pts.len()
+    if n < 2 { return }
+    // A straight arrow between two shapes lies on the line through both aim spots.
+    let to_start = if n == 2 && end is .Some((k, a)) { ratio_pt(d.els[k], a.ratio) } else { pts[1] }
+    let to_end = if n == 2 && start is .Some((k, a)) { ratio_pt(d.els[k], a.ratio) } else { pts[n - 2] }
+    let first = if start is .Some((k, a)) { follow(d.els[k], to_start, a) } else { pts[0] }
+    let last = if end is .Some((k, a)) { follow(d.els[k], to_end, a) } else { pts[n - 1] }
+    pts[0] = first
+    pts[n - 1] = last
+    if !elbowed { return }
+    let box_a: Option<Aabb> = if start is .Some((k, _)) { .Some(d.els[k].bounds()) } else { .None }
+    let box_b: Option<Aabb> = if end is .Some((k, _)) { .Some(d.els[k].bounds()) } else { .None }
+    let da = if box_a is .Some(b) { side_of(b, first) } else { facing(first, last) }
+    let db = if box_b is .Some(b) { side_of(b, last) } else { facing(last, first) }
+    pts = elbow_route(first, da, box_a, last, db, box_b)
+}
+
+priv fn follow_links(mut ed: Editor) {
+    for k in 0..ed.links.len() {
+        let ix = ed.links[k].ix
+        let pts = world_points(ed.links[k].orig)
+        solve_ends(ed.doc, ed.links[k].orig.elbowed, mut pts, ed.links[k].start, ed.links[k].end)
+        ed.doc.reshape(ix)
+        set_world_points(mut ed.doc.els[ix], pts)
+        if ed.links[k].label is .Some(t) { layout_label(mut ed.doc, t) }
+    }
+}
+
+priv fn begin_move(mut ed: Editor) {
+    snapshot(mut ed)
+    let going: Vec<u64> = []
+    for o in ed.origs { going.push(o.0) }
+    for i in going {
+        if !ed.doc.els[i].kind.is_linear() { continue }
+        // An arrow dragged away from a shape lets go of it.
+        let (a, b) = bound_shapes(mut ed, i)
+        let lose_a = if a is .Some(k) { !going.contains(k) } else { false }
+        let lose_b = if b is .Some(k) { !going.contains(k) } else { false }
+        if lose_a || lose_b {
+            ed.doc.edit(i)
+            if lose_a { ed.doc.els[i].start_bind = .None }
+            if lose_b { ed.doc.els[i].end_bind = .None }
+        }
+    }
+}
+
+priv fn move_by(mut ed: Editor, from: Pt, to: Pt, m: Mods) {
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    if m.shift { if dx.abs() > dy.abs() { dy = 0.0 } else { dx = 0.0 } }
+    for k in 0..ed.origs.len() {
+        let i = ed.origs[k].0
+        ed.doc.edit(i)
+        ed.doc.els[i].x = ed.origs[k].1.x + dx
+        ed.doc.els[i].y = ed.origs[k].1.y + dy
+    }
+    follow_links(mut ed)
+}
+
+priv fn marquee(mut ed: Editor, b: Aabb) {
+    for i in 0..ed.doc.els.len() {
+        ed.doc.els[i].picked = !ed.doc.els[i].locked && ed.doc.els[i].container == "" && b.contains_box(ed.doc.els[i].bounds())
+    }
+    // A group is selected whole.
+    let whole: Vec<str> = []
+    for e in ed.doc.els {
+        let n = e.groups.len()
+        if e.picked && n > 0 && !whole.contains(e.groups[n - 1]) { whole.push(e.groups[n - 1].clone()) }
+    }
+    if whole.len() > 0 {
+        for e in mut ed.doc.els {
+            let n = e.groups.len()
+            if n > 0 && e.container == "" && whole.contains(e.groups[n - 1]) { e.picked = true }
+        }
+    }
+    for i in ed.base_picks {
+        if i < ed.doc.els.len() { ed.doc.els[i].picked = true }
+    }
+}
+
+priv fn grab(mut ed: Editor, h: Handle, p: Pt) {
+    match h {
+        .Size { sx, sy } => {
+            let .Some((b, angle)) = ed.frame() else { return }
+            snapshot(mut ed)
+            ed.base = b
+            let q = p.rotate(b.center(), -angle)
+            ed.grip = Pt.new(if sx > 0.0 { q.x - b.x1 } else { q.x - b.x0 }, if sy > 0.0 { q.y - b.y1 } else { q.y - b.y0 })
+            ed.mode = .Resizing { sx, sy }
+        }
+        .Rotate => {
+            let .Some((b, _)) = ed.frame() else { return }
+            begin_move(mut ed)
+            ed.base = b
+            let c = b.center()
+            ed.mode = .Rotating { from: std.f64.atan2(p.y - c.y, p.x - c.x) }
+        }
+        .Point { ix } => bend(mut ed, ix)
+        .Mid { ix } => {
+            let .Some(i) = ed.single() else { return }
+            ed.doc.reshape(i)
+            let at = mid_on(ed.doc.els[i], ix)
+            ed.doc.els[i].points.insert_copy(ix, at) ?? {}
+            bend(mut ed, ix)
+        }
+    }
+}
+
+priv fn bend(mut ed: Editor, point: u64) {
+    let .Some(i) = ed.single() else { return }
+    let (a, b) = bound_shapes(mut ed, i)
+    let (start, end) = aims_of(ed.doc, i, a, b)
+    ed.start_aim = start
+    ed.end_aim = end
+    ed.doc.reshape(i)
+    if ed.doc.els[i].angle != 0.0 {
+        let pts = world_points(ed.doc.els[i])
+        set_world_points(mut ed.doc.els[i], pts)
+    }
+    ed.mode = .PointDrag { ix: i, point }
+}
+
+priv fn drag_point(mut ed: Editor, ix: u64, point: u64, p: Pt, m: Mods) {
+    let n = ed.doc.els[ix].points.len()
+    if point == 0 || point + 1 == n || ed.doc.els[ix].elbowed {
+        let near = if point == 0 { 1u64 } else { n - 2 }
+        let to = if m.shift { snap_angle(ed.doc.els[ix].to_world(ed.doc.els[ix].points[near]), p) } else { p }
+        ed.doc.reshape(ix)
+        set_end(mut ed, ix, point == 0, to, !m.cmd)
+        return
+    }
+    ed.doc.reshape(ix)
+    let pts = world_points(ed.doc.els[ix])
+    pts[point] = p
+    solve_ends(ed.doc, false, mut pts, ed.start_aim, ed.end_aim)
+    set_world_points(mut ed.doc.els[ix], pts)
+    if label_of(ed.doc, ix) is .Some(t) { layout_label(mut ed.doc, t) }
+}
+
+/// Drops a bend that was dragged back into line.
+priv fn merge_close_points(mut ed: Editor, ix: u64) {
+    if ed.doc.els[ix].elbowed { return }
+    let near = 2.5 / ed.cam.zoom
+    let i: u64 = 1
+    while i + 1 < ed.doc.els[ix].points.len() {
+        let pts = ed.doc.els[ix].points.clone()
+        if pts[i].dist(pts[i - 1]) < near || pts[i].dist(pts[i + 1]) < near || pts[i].seg_dist(pts[i - 1], pts[i + 1]) < near * 0.4 {
+            ed.doc.reshape(ix)
+            let _ = ed.doc.els[ix].points.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Moves one end of a linear element to world point `to`. An arrow end over a shape attaches.
+priv fn set_end(mut ed: Editor, ix: u64, at_start: bool, to: Pt, may_bind: bool) {
+    let arrow = ed.doc.els[ix].kind is .Arrow
+    let other = if at_start { ed.end_aim } else { ed.start_aim }
+    ed.target = if arrow && may_bind { ed.doc.shape_at(to, BIND_PX / ed.cam.zoom) } else { .None }
+    // Both ends on one shape would fold the arrow up.
+    if ed.target is .Some(s) && other is .Some((k, _)) && k == s { ed.target = .None }
+    let elbowed = ed.doc.els[ix].elbowed
+    let aim: Option<(u64, Aim)> = if ed.target is .Some(s) { .Some((s, new_aim(ed.doc.els[s], to, elbowed))) } else { .None }
+    if at_start { ed.start_aim = aim } else { ed.end_aim = aim }
+    let pts = world_points(ed.doc.els[ix])
+    let n = pts.len()
+    if at_start { pts[0] = to } else { pts[n - 1] = to }
+    if elbowed && n > 2 { pts = [pts[0], pts[n - 1]] }
+    solve_ends(ed.doc, elbowed, mut pts, ed.start_aim, ed.end_aim)
+    set_world_points(mut ed.doc.els[ix], pts)
+    let a = binding_for(ed.doc, ed.start_aim, ed.doc.els[ix].start_bind)
+    let b = binding_for(ed.doc, ed.end_aim, ed.doc.els[ix].end_bind)
+    ed.doc.els[ix].start_bind = a
+    ed.doc.els[ix].end_bind = b
+    if label_of(ed.doc, ix) is .Some(t) { layout_label(mut ed.doc, t) }
+}
+
+/// The stored form of an aim. An end that did not change shape keeps the fields it came with.
+priv fn binding_for(d: Doc, aim: Option<(u64, Aim)>, old: Option<Binding>) -> Option<Binding> {
+    let .Some((k, a)) = aim else { return .None }
+    let id = d.els[k].id.clone()
+    if old is .Some(b) && b.id == id { return .Some(Binding { id, rest: b.rest.clone() }) }
+    .Some(Binding { id, rest: binding_json(a) })
+}
+
+/// `e` with the world box `b` mapped onto the box at `x, y` scaled by `kx`, `ky`.
+priv fn scaled(e: Element, b: Aabb, x: f64, y: f64, kx: f64, ky: f64) -> Element {
+    let f = e.frame()
+    let out = e.clone()
+    let ax = x + (f.x0 - b.x0) * kx
+    let ay = y + (f.y0 - b.y0) * ky
+    let bx = x + (f.x1 - b.x0) * kx
+    let by = y + (f.y1 - b.y0) * ky
+    if e.kind.has_points() {
+        out.x = x + (e.x - b.x0) * kx
+        out.y = y + (e.y - b.y0) * ky
+        for p in mut out.points {
+            p.x *= kx
+            p.y *= ky
+        }
+        out.normalize_points()
+    } else {
+        out.x = std.f64.min(ax, bx)
+        out.y = std.f64.min(ay, by)
+        out.w = (bx - ax).abs()
+        out.h = (by - ay).abs()
+        if e.kind is .Text { out.font_size = std.f64.max(e.font_size * ky.abs(), 1.0) }
+    }
+    out
+}
+
+/// The scale that takes a span to `now`, never quite zero so it can grow back.
+priv fn ratio(now: f64, was: f64) -> f64 {
+    let k = now / (if was < 0.01 { 0.01 } else { was })
+    if k.abs() < 0.001 { 0.001 * sign(k) } else { k }
+}
+
+priv fn resize_to(mut ed: Editor, sx: f64, sy: f64, p: Pt, m: Mods) {
+    let b = ed.base
+    let c = b.center()
+    let one: u64 = ed.origs.len()
+    let uniform = m.shift
+    let tops: u64 = 0
+    for k in 0..ed.origs.len() {
+        let e = ed.origs[k].1
+        if e.container != "" { continue }
+        tops += 1
+        one = k
+        if e.kind is .Text { uniform = true }
+    }
+    if tops > 1 {
+        for o in ed.origs { if o.1.angle != 0.0 { uniform = true } }
+    }
+    let angle = if tops == 1 { ed.origs[one].1.angle } else { 0.0 }
+    let q = p.rotate(c, -angle)
+    q = Pt.new(q.x - ed.grip.x, q.y - ed.grip.y)
+    let kx: f64 = 1.0
+    let ky: f64 = 1.0
+    if sx != 0.0 {
+        let reach = if m.alt { (q.x - c.x) * 2.0 * sx } else if sx > 0.0 { q.x - b.x0 } else { b.x1 - q.x }
+        kx = ratio(reach, b.w())
+    }
+    if sy != 0.0 {
+        let reach = if m.alt { (q.y - c.y) * 2.0 * sy } else if sy > 0.0 { q.y - b.y0 } else { b.y1 - q.y }
+        ky = ratio(reach, b.h())
+    }
+    if b.w() < 0.01 { kx = 1.0 }
+    if b.h() < 0.01 { ky = 1.0 }
+    if uniform {
+        let k = if sx == 0.0 { ky.abs() } else if sy == 0.0 { kx.abs() } else { std.f64.max(kx.abs(), ky.abs()) }
+        kx = k * sign(kx)
+        ky = k * sign(ky)
+    }
+    // The corner that stays: opposite the handle, or the centre.
+    let hold_x = if m.alt || sx == 0.0 { 0.5 } else if sx > 0.0 { 0.0 } else { 1.0 }
+    let hold_y = if m.alt || sy == 0.0 { 0.5 } else if sy > 0.0 { 0.0 } else { 1.0 }
+    let x = b.x0 + b.w() * hold_x * (1.0 - kx)
+    let y = b.y0 + b.h() * hold_y * (1.0 - ky)
+    for k in 0..ed.origs.len() {
+        let i = ed.origs[k].0
+        if ed.origs[k].1.container != "" { continue }
+        let next = scaled(ed.origs[k].1, b, x, y, kx, ky)
+        if tops == 1 && angle != 0.0 {
+            // The frame turned about its old centre; put the new centre where that lands.
+            let nc = next.center()
+            let at = nc.rotate(c, angle)
+            next.x += at.x - nc.x
+            next.y += at.y - nc.y
+        }
+        ed.doc.reshape(i)
+        let rev = ed.doc.els[i].rev
+        next.rev = rev
+        next.slot = ed.doc.els[i].slot
+        ed.doc.els[i] = move next
+    }
+    for k in 0..ed.origs.len() {
+        if ed.origs[k].1.container != "" { layout_label(mut ed.doc, ed.origs[k].0) }
+    }
+    follow_links(mut ed)
+}
+
+priv fn rotate_to(mut ed: Editor, from: f64, p: Pt, m: Mods) {
+    let c = ed.base.center()
+    let turn = std.f64.atan2(p.y - c.y, p.x - c.x) - from
+    let full = std.f64.PI * 2.0
+    if m.shift && ed.origs.len() > 0 {
+        let step = std.f64.PI / 12.0
+        let was = ed.origs[0].1.angle
+        turn = std.f64.round((was + turn) / step) * step - was
+    }
+    for k in 0..ed.origs.len() {
+        let i = ed.origs[k].0
+        let was = ed.origs[k].1.center()
+        let now = was.rotate(c, turn)
+        ed.doc.edit(i)
+        ed.doc.els[i].x = ed.origs[k].1.x + now.x - was.x
+        ed.doc.els[i].y = ed.origs[k].1.y + now.y - was.y
+        if ed.origs[k].1.elbowed { continue }
+        let a = ed.origs[k].1.angle + turn
+        a = a - std.f64.floor(a / full) * full
+        ed.doc.els[i].angle = if a > full - 0.0001 || a < 0.0001 { 0.0 } else { a }
+    }
+    follow_links(mut ed)
+}

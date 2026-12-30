@@ -1,0 +1,643 @@
+/// The interaction state machine: pointer, keys and commands in, document changes out.
+///
+/// It is pure. The shell turns window events into these calls and paints what is left behind.
+///
+///     Idle --press--> Pressed --drag--> Moving
+///       |--press on empty--> Marquee      |--press on handle--> Resizing | Rotating | PointDrag
+///       |--shape tool--> Creating --click, line or arrow--> Pointing
+///       |--pencil--> Inking               |--space, hand, middle button--> Panning
+///       '--double click, text tool--> Editing
+namespace blooddraw.core
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Select, Hand, Rect, Diamond, Ellipse, Arrow, Line, Pencil, Text }
+
+@derive(Copy, Eq, Show)
+pub enum ArrowType { Sharp, Round, Elbow }
+
+@derive(Copy, Eq, Show)
+pub struct Mods { pub cmd: bool = false, pub shift: bool = false, pub alt: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Button { Left, Middle, Right }
+
+/// What new elements look like, and what the style panel shows.
+@derive(Copy, Eq, Show)
+pub struct Style {
+    pub stroke: Color = Color { r: 30, g: 30, b: 30 }
+    pub bg: Color = Color { r: 0, g: 0, b: 0, a: 0 }
+    pub fill: FillStyle = .Hachure
+    pub stroke_width: f64 = 2.0
+    pub stroke_style: StrokeStyle = .Solid
+    pub roughness: f64 = 1.0
+    pub opacity: f64 = 100.0
+    pub rounded: bool = true
+    pub arrow: ArrowType = .Round
+    pub start_head: Arrowhead = .None
+    pub end_head: Arrowhead = .Arrow
+    pub font_size: f64 = 20.0
+    pub font_family: u64 = 5
+    pub align: Align = .Left
+}
+
+/// `sx`, `sy` say which side a resize handle is on: -1, 0 or 1.
+@derive(Copy, Eq, Show)
+pub enum Handle { Size { sx: f64, sy: f64 }, Rotate, Point { ix: u64 }, Mid { ix: u64 } }
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Idle
+    Panning { last: Pt }
+    Pressed { from: Pt, on: u64 }
+    Marquee { from: Pt, to: Pt }
+    Moving { from: Pt }
+    Creating { ix: u64, from: Pt }
+    Pointing { ix: u64 }
+    Inking { ix: u64 }
+    Resizing { sx: f64, sy: f64 }
+    Rotating { from: f64 }
+    PointDrag { ix: u64, point: u64 }
+    Editing { ix: u64, fresh: bool }
+}
+
+/// An arrow that follows shapes while they change.
+priv struct Link {
+    ix: u64
+    orig: Element
+    start: Option<(u64, Aim)>
+    end: Option<(u64, Aim)>
+    label: Option<u64>
+}
+
+pub struct Editor {
+    pub doc: Doc
+    pub cam: Camera = Camera {}
+    pub vw: f64 = 1280.0
+    pub vh: f64 = 800.0
+    pub tool: Tool = .Select
+    /// Keeps the shape tool after a shape is drawn.
+    pub locked: bool = false
+    pub style: Style = Style {}
+    pub mode: Mode = .Idle
+    pub space: bool = false
+    /// The last pointer place, in screen points.
+    pub pointer: Pt = Pt { x: 0.0, y: 0.0 }
+    /// The shape an arrow end would attach to now.
+    pub target: Option<u64> = .None
+    pub caret: u64 = 0
+    pub anchor: u64 = 0
+    priv dragging_text: bool = false
+    /// Goes up with every change the screen shows, the camera and selection included.
+    pub view_stamp: u64 = 0
+    priv origs: Vec<(u64, Element)> = []
+    priv links: Vec<Link> = []
+    /// What the ends of the arrow being drawn or bent aim at.
+    priv start_aim: Option<(u64, Aim)> = .None
+    priv end_aim: Option<(u64, Aim)> = .None
+    /// How far from the edge it moves the pointer took hold of a handle.
+    priv grip: Pt = Pt { x: 0.0, y: 0.0 }
+    priv base: Aabb = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    priv base_picks: Vec<u64> = []
+    priv pastes: f64 = 0.0
+}
+
+pub fn Editor.new(move doc: Doc) -> Editor { Editor { doc: move doc } }
+
+/// Screen distance within which a click still touches an outline.
+pub const HIT_PX: f64 = 8.0
+priv const DRAG_PX: f64 = 3.0
+/// Screen gap between a selection and its frame.
+pub const FRAME_PX: f64 = 6.0
+pub const ROTATE_PX: f64 = 22.0
+priv const HANDLE_PX: f64 = 9.0
+priv const BIND_PX: f64 = 14.0
+
+pub fn Editor.world(ed: Editor, at: Pt) -> Pt { ed.cam.to_world(at) }
+
+pub fn Editor.busy(ed: Editor) -> bool { !(ed.mode is .Idle) }
+
+pub fn Editor.is_editing(ed: Editor) -> bool { ed.mode is .Editing { .. } }
+
+// ---- selection ----
+
+pub fn Editor.picked(ed: Editor) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..ed.doc.els.len() {
+        if ed.doc.els[i].picked { out.push(i) }
+    }
+    out
+}
+
+pub fn Editor.pick_none(mut ed: Editor) {
+    for e in mut ed.doc.els { e.picked = false }
+}
+
+/// The element a click on `i` selects: a label stands for its container.
+priv fn owner_of(mut ed: Editor, i: u64) -> u64 {
+    let id = ed.doc.els[i].container.clone()
+    ed.doc.index_of(id) ?? i
+}
+
+priv fn pick(mut ed: Editor, i: u64, on: bool) {
+    let n = ed.doc.els[i].groups.len()
+    if n == 0 {
+        ed.doc.els[i].picked = on
+        return
+    }
+    let g = ed.doc.els[i].groups[n - 1].clone()
+    for e in mut ed.doc.els {
+        if e.groups.contains(g) && e.container == "" { e.picked = on }
+    }
+}
+
+/// The world box and turn of the selection frame, without its screen padding.
+pub fn Editor.frame(ed: Editor) -> Option<(Aabb, f64)> {
+    let count: u64 = 0
+    let last: u64 = 0
+    let b = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    for i in 0..ed.doc.els.len() {
+        if ed.doc.els[i].picked {
+            let k = ed.doc.els[i].bounds()
+            b = if count == 0 { k } else { b.join(k) }
+            count += 1
+            last = i
+        }
+    }
+    if count == 0 { return .None }
+    if count == 1 { return .Some((ed.doc.els[last].frame(), ed.doc.els[last].angle)) }
+    .Some((b, 0.0))
+}
+
+/// The only picked element, if there is exactly one.
+pub fn Editor.single(ed: Editor) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..ed.doc.els.len() {
+        if ed.doc.els[i].picked {
+            if found is .Some(_) { return .None }
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+/// The handles on screen now, with their screen positions.
+pub fn Editor.handles(ed: Editor) -> Vec<(Handle, Pt)> {
+    let out: Vec<(Handle, Pt)> = []
+    if !(ed.tool is .Select) || ed.is_editing() { return out }
+    let only = ed.single()
+    let boxed = true
+    if only is .Some(i) {
+        let e = ed.doc.els[i]
+        if e.kind.is_linear() {
+            let n = e.points.len()
+            boxed = n > 2 && e.kind is .Line
+            for k in 0..n {
+                if e.elbowed && k > 0 && k + 1 < n { continue }
+                out.push((.Point { ix: k }, ed.cam.to_screen(e.to_world(e.points[k]))))
+            }
+            if !e.elbowed && n < 12 {
+                for k in 1..n {
+                    let a = e.points[k - 1]
+                    let b = e.points[k]
+                    if a.dist(b) * ed.cam.zoom < 40.0 { continue }
+                    out.push((.Mid { ix: k }, ed.cam.to_screen(e.to_world(mid_on(e, k)))))
+                }
+            }
+        }
+    }
+    if !boxed { return out }
+    let .Some((b, angle)) = ed.frame() else { return out }
+    let pad = FRAME_PX / ed.cam.zoom
+    let c = b.center()
+    let hw = b.w() / 2.0 + pad
+    let hh = b.h() / 2.0 + pad
+    let is_text = if only is .Some(i) { ed.doc.els[i].kind is .Text } else { false }
+    let spots: [(f64, f64); 8] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
+    for (sx, sy) in spots {
+        if sx == 0.0 && (is_text || hw * ed.cam.zoom < 26.0) { continue }
+        if sy == 0.0 && (is_text || hh * ed.cam.zoom < 26.0) { continue }
+        out.push((.Size { sx, sy }, ed.cam.to_screen(Pt.new(c.x + sx * hw, c.y + sy * hh).rotate(c, angle))))
+    }
+    out.push((.Rotate, ed.cam.to_screen(Pt.new(c.x, c.y - hh - ROTATE_PX / ed.cam.zoom).rotate(c, angle))))
+    out
+}
+
+/// The middle of segment `k` as drawn, which is off the chord when the line is smooth.
+priv fn mid_on(e: Element, k: u64) -> Pt {
+    let chord = Pt.new((e.points[k - 1].x + e.points[k].x) / 2.0, (e.points[k - 1].y + e.points[k].y) / 2.0)
+    if e.round is .Sharp || e.points.len() < 3 { return chord }
+    let steps: Vec<Op> = []
+    smooth_steps(e.points, mut steps)
+    // One curve per segment follows the opening move.
+    if k >= steps.len() { return chord }
+    if steps[k] is .Curve { c1, c2, p } { cubic_at(e.points[k - 1], c1, c2, p, 0.5) } else { chord }
+}
+
+pub fn Editor.handle_at(ed: Editor, at: Pt) -> Option<Handle> {
+    for (h, p) in ed.handles() {
+        if p.dist(at) <= HANDLE_PX { return .Some(h) }
+    }
+    .None
+}
+
+// ---- pointer ----
+
+pub fn Editor.down(mut ed: Editor, at: Pt, button: Button, clicks: u64, m: Mods) {
+    ed.pointer = at
+    ed.view_stamp += 1
+    let p = ed.world(at)
+    if ed.mode is .Editing { .. } {
+        if !(button is .Left) || click_in_text(mut ed, p, clicks, m.shift) { return }
+        ed.finish_text()
+        // The click that ends typing only ends typing.
+        if ed.tool is .Select && !ed.locked { 
+            ed.pick_none()
+            return
+        }
+    }
+    if button is .Right { return }
+    if button is .Middle || ed.space || ed.tool is .Hand {
+        ed.mode = .Panning { last: at }
+        return
+    }
+    if ed.mode is .Pointing { ix } {
+        place_point(mut ed, ix, p, clicks)
+        return
+    }
+    match ed.tool {
+        .Select => press_select(mut ed, at, p, clicks, m)
+        .Text => begin_text_at(mut ed, p)
+        .Pencil => begin_ink(mut ed, p)
+        .Rect | .Diamond | .Ellipse | .Arrow | .Line => begin_shape(mut ed, p)
+        .Hand => {}
+    }
+}
+
+priv fn press_select(mut ed: Editor, at: Pt, p: Pt, clicks: u64, m: Mods) {
+    if clicks < 2 {
+        if ed.handle_at(at) is .Some(h) {
+            grab(mut ed, h, p)
+            return
+        }
+    }
+    let hit = ed.doc.hit(p, HIT_PX / ed.cam.zoom)
+    if clicks >= 2 {
+        double_click(mut ed, hit, p)
+        return
+    }
+    if hit is .Some(raw) {
+        let i = owner_of(mut ed, raw)
+        let was = ed.doc.els[i].picked
+        if m.shift {
+            pick(mut ed, i, !was)
+            if was { return }
+        } else if !was {
+            ed.pick_none()
+            pick(mut ed, i, true)
+        }
+        ed.mode = .Pressed { from: at, on: i }
+        return
+    }
+    if !m.shift && inside_selection(ed, p) {
+        ed.mode = .Pressed { from: at, on: ed.doc.els.len() }
+        return
+    }
+    if !m.shift { ed.pick_none() }
+    ed.base_picks = ed.picked()
+    ed.mode = .Marquee { from: p, to: p }
+}
+
+priv fn inside_selection(ed: Editor, p: Pt) -> bool {
+    let .Some((b, angle)) = ed.frame() else { return false }
+    if ed.single() is .Some(i) && ed.doc.els[i].kind.is_linear() { return false }
+    b.contains(p.rotate(b.center(), -angle))
+}
+
+priv fn double_click(mut ed: Editor, hit: Option<u64>, p: Pt) {
+    ed.mode = .Idle
+    let i = hit ?? ed.doc.els.len()
+    if i < ed.doc.els.len() {
+        let kind = ed.doc.els[i].kind
+        if kind is .Text {
+            ed.edit_text(i)
+            return
+        }
+        if kind.is_box() || kind is .Arrow {
+            ed.edit_label(i)
+            return
+        }
+        ed.pick_none()
+        ed.doc.els[i].picked = true
+        return
+    }
+    if ed.doc.shape_at(p, 0.0) is .Some(k) {
+        ed.edit_label(k)
+        return
+    }
+    begin_text_at(mut ed, p)
+}
+
+pub fn Editor.move_to(mut ed: Editor, at: Pt, m: Mods) {
+    ed.pointer = at
+    let p = ed.world(at)
+    match ed.mode {
+        .Idle => {
+            // An arrow tool shows what it would attach to before the press.
+            let was = ed.target
+            ed.target = if ed.tool is .Arrow { ed.doc.shape_at(p, BIND_PX / ed.cam.zoom) } else { .None }
+            if was != ed.target { ed.view_stamp += 1 }
+            return
+        }
+        .Panning { last } => {
+            ed.cam = ed.cam.panned(at.x - last.x, at.y - last.y)
+            ed.mode = .Panning { last: at }
+        }
+        .Pressed { from, on } => {
+            if from.dist(at) < DRAG_PX { return }
+            if m.alt { leave_copies(mut ed) }
+            begin_move(mut ed)
+            ed.mode = .Moving { from: ed.world(from) }
+            move_by(mut ed, ed.world(from), p, m)
+        }
+        .Moving { from } => move_by(mut ed, from, p, m)
+        .Marquee { from, .. } => {
+            ed.mode = .Marquee { from, to: p }
+            marquee(mut ed, Aabb.of_corners(from, p))
+        }
+        .Creating { ix, from } => stretch(mut ed, ix, from, p, m)
+        .Pointing { ix } => aim_last_point(mut ed, ix, p, m)
+        .Inking { ix } => add_ink(mut ed, ix, p)
+        .Resizing { sx, sy } => resize_to(mut ed, sx, sy, p, m)
+        .Rotating { from } => rotate_to(mut ed, from, p, m)
+        .PointDrag { ix, point } => drag_point(mut ed, ix, point, p, m)
+        .Editing { .. } => { 
+            drag_text(mut ed, p)
+        }
+    }
+    ed.view_stamp += 1
+}
+
+pub fn Editor.up(mut ed: Editor, at: Pt, m: Mods) {
+    ed.pointer = at
+    ed.view_stamp += 1
+    let p = ed.world(at)
+    match ed.mode {
+        .Panning { .. } | .Marquee { .. } => ed.mode = .Idle
+        .Pressed { on, .. } => {
+            ed.mode = .Idle
+            if !m.shift && on < ed.doc.els.len() && ed.picked().len() > 1 {
+                ed.pick_none()
+                pick(mut ed, on, true)
+            }
+        }
+        .Moving { .. } | .Resizing { .. } | .Rotating { .. } => {
+            ed.mode = .Idle
+            end_gesture(mut ed)
+        }
+        .PointDrag { ix, .. } => {
+            ed.mode = .Idle
+            ed.target = .None
+            merge_close_points(mut ed, ix)
+            end_gesture(mut ed)
+        }
+        .Creating { ix, from } => end_shape(mut ed, ix, from, p)
+        .Inking { ix } => end_ink(mut ed, ix)
+        .Idle | .Pointing { .. } | .Editing { .. } => ed.dragging_text = false
+    }
+}
+
+/// Drops the gesture in progress and puts everything back.
+pub fn Editor.cancel(mut ed: Editor) {
+    ed.view_stamp += 1
+    match ed.mode {
+        .Editing { .. } => ed.finish_text()
+        .Pointing { ix } => finish_points(mut ed, ix, false)
+        .Moving { .. } | .Resizing { .. } | .Rotating { .. } | .PointDrag { .. } | .Creating { .. } | .Inking { .. } => {
+            ed.doc.cancel()
+            end_gesture(mut ed)
+        }
+        .Idle => {
+            if ed.tool is .Select { ed.pick_none() }
+            ed.set_tool(.Select)
+        }
+        _ => {}
+    }
+    if !(ed.mode is .Editing { .. }) { ed.mode = .Idle }
+    ed.target = .None
+}
+
+priv fn end_gesture(mut ed: Editor) {
+    let _ = ed.doc.commit()
+    ed.origs.clear()
+    ed.links = []
+    ed.start_aim = .None
+    ed.end_aim = .None
+}
+
+/// Two-finger scroll pans. With `zoom` it scales about the pointer.
+pub fn Editor.wheel(mut ed: Editor, at: Pt, dx: f64, dy: f64, zoom: bool) {
+    ed.view_stamp += 1
+    if zoom {
+        let k = std.f64.exp(std.f64.clamp(dy, -60.0, 60.0) * 0.01)
+        ed.cam = ed.cam.zoomed(at, ed.cam.zoom * k)
+    } else {
+        ed.cam = ed.cam.panned(dx, dy)
+    }
+}
+
+pub fn Editor.set_tool(mut ed: Editor, t: Tool) {
+    ed.view_stamp += 1
+    if ed.mode is .Editing { .. } { ed.finish_text() }
+    if ed.mode is .Pointing { ix } { finish_points(mut ed, ix, false) }
+    if !(t is .Select | .Hand) { ed.pick_none() }
+    ed.tool = t
+    ed.target = .None
+}
+
+// ---- new shapes ----
+
+priv fn fresh(mut ed: Editor, kind: Kind, p: Pt) -> Element {
+    let s = ed.style
+    let linear = kind.is_linear()
+    let round: Roundness = if kind is .Arrow {
+        if s.arrow is .Round { .Proportional } else { .Sharp }
+    } else if !s.rounded { .Sharp }
+    else if linear { .Proportional }
+    else if kind is .Rect { .Adaptive }
+    else if kind is .Diamond { .Proportional }
+    else { .Sharp }
+    Element {
+        id: ed.doc.new_id(), kind, x: p.x, y: p.y, seed: ed.doc.random_u32(), stroke: s.stroke, bg: s.bg, fill: s.fill
+        stroke_width: s.stroke_width, stroke_style: s.stroke_style, roughness: s.roughness, opacity: s.opacity, round
+        start_head: if kind is .Arrow { s.start_head } else { .None }, end_head: if kind is .Arrow { s.end_head } else { .None }
+        elbowed: kind is .Arrow && s.arrow is .Elbow, font_size: s.font_size, font_family: s.font_family, align: s.align
+        picked: true
+    }
+}
+
+priv fn begin_shape(mut ed: Editor, p: Pt) {
+    ed.pick_none()
+    let kind: Kind = match ed.tool {
+        .Rect => .Rect
+        .Diamond => .Diamond
+        .Ellipse => .Ellipse
+        .Arrow => .Arrow
+        _ => .Line
+    }
+    let e = fresh(mut ed, kind, p)
+    if kind.is_linear() { e.points = [Pt.new(0.0, 0.0), Pt.new(0.0, 0.0)] }
+    let ix = ed.doc.add(move e)
+    ed.start_aim = .None
+    ed.end_aim = .None
+    if kind is .Arrow {
+        ed.target = ed.doc.shape_at(p, BIND_PX / ed.cam.zoom)
+        if ed.target is .Some(s) { ed.start_aim = .Some((s, new_aim(ed.doc.els[s], p, ed.doc.els[ix].elbowed))) }
+    }
+    ed.mode = .Creating { ix, from: p }
+}
+
+/// The end of a `dx, dy` drag turned to the nearest 15 degrees.
+priv fn snap_angle(from: Pt, to: Pt) -> Pt {
+    let d = from.dist(to)
+    let step = std.f64.PI / 12.0
+    let a = std.f64.round(std.f64.atan2(to.y - from.y, to.x - from.x) / step) * step
+    Pt.new(from.x + d * std.f64.cos(a), from.y + d * std.f64.sin(a))
+}
+
+priv fn sign(v: f64) -> f64 { if v < 0.0 { -1.0 } else { 1.0 } }
+
+priv fn stretch(mut ed: Editor, ix: u64, from: Pt, to: Pt, m: Mods) {
+    if ed.doc.els[ix].kind.is_linear() {
+        aim_last_point(mut ed, ix, to, m)
+        return
+    }
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    if m.shift {
+        let side = std.f64.max(dx.abs(), dy.abs())
+        dx = side * sign(dx)
+        dy = side * sign(dy)
+    }
+    let b = if m.alt {
+        Aabb.of_corners(Pt.new(from.x - dx, from.y - dy), Pt.new(from.x + dx, from.y + dy))
+    } else {
+        Aabb.of_corners(from, Pt.new(from.x + dx, from.y + dy))
+    }
+    ed.doc.reshape(ix)
+    ed.doc.els[ix].x = b.x0
+    ed.doc.els[ix].y = b.y0
+    ed.doc.els[ix].w = b.w()
+    ed.doc.els[ix].h = b.h()
+}
+
+priv fn end_shape(mut ed: Editor, ix: u64, from: Pt, p: Pt) {
+    let e = ed.doc.els[ix]
+    if e.kind.is_linear() {
+        if from.dist(p) * ed.cam.zoom < DRAG_PX * 2.0 {
+            if e.elbowed {
+                ed.doc.cancel()
+                ed.mode = .Idle
+                ed.target = .None
+                return
+            }
+            // A click, not a drag: go on point by point.
+            ed.mode = .Pointing { ix }
+            return
+        }
+        finish_points(mut ed, ix, true)
+        return
+    }
+    if std.f64.max(e.w, e.h) * ed.cam.zoom < DRAG_PX {
+        ed.doc.cancel()
+        ed.mode = .Idle
+        return
+    }
+    shape_done(mut ed)
+}
+
+priv fn shape_done(mut ed: Editor) {
+    end_gesture(mut ed)
+    ed.mode = .Idle
+    ed.target = .None
+    if !ed.locked { ed.tool = .Select }
+}
+
+/// A click in point-by-point mode: fixes the moving point and starts the next one.
+priv fn place_point(mut ed: Editor, ix: u64, p: Pt, clicks: u64) {
+    let n = ed.doc.els[ix].points.len()
+    let e = ed.doc.els[ix]
+    let first = e.to_world(e.points[0])
+    let prev = e.to_world(e.points[n - 2])
+    let near = DRAG_PX * 3.0 / ed.cam.zoom
+    if n >= 4 && first.dist(p) <= near && e.kind is .Line {
+        ed.doc.reshape(ix)
+        ed.doc.els[ix].points[n - 1] = ed.doc.els[ix].points[0]
+        finish_points(mut ed, ix, true)
+        return
+    }
+    if clicks >= 2 || prev.dist(p) <= near {
+        finish_points(mut ed, ix, false)
+        return
+    }
+    if ed.target is .Some(_) && n >= 2 {
+        // The end reached a shape.
+        finish_points(mut ed, ix, true)
+        return
+    }
+    ed.doc.reshape(ix)
+    let tail = ed.doc.els[ix].points[n - 1]
+    ed.doc.els[ix].points.push(tail)
+}
+
+/// Moves the last point of a line or arrow to `p`, attaching an arrow to a shape there.
+priv fn aim_last_point(mut ed: Editor, ix: u64, p: Pt, m: Mods) {
+    let n = ed.doc.els[ix].points.len()
+    let e = ed.doc.els[ix]
+    let to = if m.shift && n >= 2 { snap_angle(e.to_world(e.points[n - 2]), p) } else { p }
+    ed.doc.reshape(ix)
+    set_end(mut ed, ix, false, to, !m.cmd)
+}
+
+/// Ends a line. With `keep_last` false the point still under the pointer goes away.
+priv fn finish_points(mut ed: Editor, ix: u64, keep_last: bool) {
+    if !keep_last && ed.doc.els[ix].points.len() > 0 {
+        ed.doc.reshape(ix)
+        let n = ed.doc.els[ix].points.len()
+        ed.doc.els[ix].points.truncate(n - 1)
+        ed.doc.els[ix].end_bind = .None
+        ed.end_aim = .None
+    }
+    if ed.doc.els[ix].points.len() < 2 {
+        ed.doc.cancel()
+        ed.mode = .Idle
+        ed.target = .None
+        return
+    }
+    ed.doc.reshape(ix)
+    ed.doc.els[ix].normalize_points()
+    shape_done(mut ed)
+}
+
+priv fn begin_ink(mut ed: Editor, p: Pt) {
+    ed.pick_none()
+    let e = fresh(mut ed, .Freedraw, p)
+    e.points = [Pt.new(0.0, 0.0)]
+    e.picked = false
+    let ix = ed.doc.add(move e)
+    ed.mode = .Inking { ix }
+}
+
+priv fn add_ink(mut ed: Editor, ix: u64, p: Pt) {
+    let q = Pt.new(p.x - ed.doc.els[ix].x, p.y - ed.doc.els[ix].y)
+    let n = ed.doc.els[ix].points.len()
+    if ed.doc.els[ix].points[n - 1].dist(q) * ed.cam.zoom < 0.5 { return }
+    ed.doc.reshape(ix)
+    ed.doc.els[ix].points.push(q)
+}
+
+priv fn end_ink(mut ed: Editor, ix: u64) {
+    ed.doc.reshape(ix)
+    if ed.doc.els[ix].points.len() > 1 { settle_ink(mut ed.doc.els[ix], 0.35 / ed.cam.zoom) }
+    end_gesture(mut ed)
+    ed.mode = .Idle
+}

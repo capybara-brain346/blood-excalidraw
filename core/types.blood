@@ -1,0 +1,334 @@
+/// The document model: points, colors, the camera and the element record.
+///
+/// World units are Excalidraw scene units. An element's own geometry is relative to its `x`, `y`,
+/// so moving an element never invalidates its cached strokes.
+namespace blooddraw.core
+
+@derive(Copy, Eq, Show)
+pub struct Pt { pub x: f64, pub y: f64 }
+
+pub fn Pt.new(x: f64, y: f64) -> Pt { Pt { x, y } }
+
+pub fn Pt.sub(a: Pt, b: Pt) -> Pt { Pt { x: a.x - b.x, y: a.y - b.y } }
+
+pub fn Pt.add(a: Pt, b: Pt) -> Pt { Pt { x: a.x + b.x, y: a.y + b.y } }
+
+pub fn Pt.dist(a: Pt, b: Pt) -> f64 { std.f64.hypot(a.x - b.x, a.y - b.y) }
+
+/// `p` turned about `c` by `rad`, clockwise on a y-down screen.
+pub fn Pt.rotate(p: Pt, c: Pt, rad: f64) -> Pt {
+    if rad == 0.0 { return p }
+    let (s, k) = std.f64.sin_cos(rad)
+    let dx = p.x - c.x
+    let dy = p.y - c.y
+    Pt { x: c.x + dx * k - dy * s, y: c.y + dx * s + dy * k }
+}
+
+/// Distance from `p` to the segment `a`..`b`.
+pub fn Pt.seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if !(len2 > 0.0) { return p.dist(a) }
+    let t = std.f64.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0)
+    p.dist(Pt { x: a.x + dx * t, y: a.y + dy * t })
+}
+
+/// An axis-aligned box by its corners.
+@derive(Copy, Eq, Show)
+pub struct Aabb { pub x0: f64, pub y0: f64, pub x1: f64, pub y1: f64 }
+
+pub fn Aabb.new(x0: f64, y0: f64, x1: f64, y1: f64) -> Aabb { Aabb { x0, y0, x1, y1 } }
+
+/// The box with `a` and `b` as opposite corners, in any order.
+pub fn Aabb.of_corners(a: Pt, b: Pt) -> Aabb {
+    Aabb { x0: std.f64.min(a.x, b.x), y0: std.f64.min(a.y, b.y), x1: std.f64.max(a.x, b.x), y1: std.f64.max(a.y, b.y) }
+}
+
+pub fn Aabb.w(b: Aabb) -> f64 { b.x1 - b.x0 }
+
+pub fn Aabb.h(b: Aabb) -> f64 { b.y1 - b.y0 }
+
+pub fn Aabb.center(b: Aabb) -> Pt { Pt { x: (b.x0 + b.x1) * 0.5, y: (b.y0 + b.y1) * 0.5 } }
+
+pub fn Aabb.grow(b: Aabb, by: f64) -> Aabb { Aabb { x0: b.x0 - by, y0: b.y0 - by, x1: b.x1 + by, y1: b.y1 + by } }
+
+pub fn Aabb.join(a: Aabb, b: Aabb) -> Aabb {
+    Aabb { x0: std.f64.min(a.x0, b.x0), y0: std.f64.min(a.y0, b.y0), x1: std.f64.max(a.x1, b.x1), y1: std.f64.max(a.y1, b.y1) }
+}
+
+pub fn Aabb.include(b: Aabb, p: Pt) -> Aabb { b.join(Aabb { x0: p.x, y0: p.y, x1: p.x, y1: p.y }) }
+
+pub fn Aabb.overlaps(a: Aabb, b: Aabb) -> bool { a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0 }
+
+pub fn Aabb.contains(b: Aabb, p: Pt) -> bool { p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1 }
+
+pub fn Aabb.contains_box(a: Aabb, b: Aabb) -> bool { b.x0 >= a.x0 && b.x1 <= a.x1 && b.y0 >= a.y0 && b.y1 <= a.y1 }
+
+/// An sRGB color. `a == 0` is Excalidraw's `transparent`.
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 = 255 }
+
+pub fn Color.rgb(hex: u32) -> Color {
+    Color { r: ((hex >> 16) & 255).to_u8(), g: ((hex >> 8) & 255).to_u8(), b: (hex & 255).to_u8() }
+}
+
+pub fn Color.clear() -> Color { Color { r: 0, g: 0, b: 0, a: 0 } }
+
+pub fn Color.is_clear(c: Color) -> bool { c.a == 0 }
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { .Some((b - '0').to_u32()) }
+    else if b >= 'a' && b <= 'f' { .Some((b - 'a').to_u32() + 10) }
+    else if b >= 'A' && b <= 'F' { .Some((b - 'A').to_u32() + 10) }
+    else { .None }
+}
+
+/// Reads `transparent`, `#rgb`, `#rrggbb` and `#rrggbbaa`; `.None` for anything else.
+pub fn Color.parse(s: str) -> Option<Color> {
+    if s == "transparent" { return .Some(Color.clear()) }
+    let n = s.len()
+    if (n != 4 && n != 7 && n != 9) || s.byte(0) != '#' { return .None }
+    let v: [u32; 8] = [0, 0, 0, 0, 0, 0, 15, 15]
+    for i in 1..n {
+        let .Some(d) = hex_digit(s.byte(i)) else { return .None }
+        if n == 4 {
+            v[(i - 1) * 2] = d
+            v[(i - 1) * 2 + 1] = d
+        } else {
+            v[i - 1] = d
+        }
+    }
+    .Some(Color {
+        r: (v[0] * 16 + v[1]).to_u8()
+        g: (v[2] * 16 + v[3]).to_u8()
+        b: (v[4] * 16 + v[5]).to_u8()
+        a: (v[6] * 16 + v[7]).to_u8()
+    })
+}
+
+priv fn push_hex2(mut s: str, v: u8) {
+    let digits = "0123456789abcdef"
+    s.push_byte(digits.byte((v / 16).to_u64()))
+    s.push_byte(digits.byte((v % 16).to_u64()))
+}
+
+pub fn Color.css(c: Color) -> str {
+    if c.a == 0 { return "transparent" }
+    let s = "#"
+    push_hex2(mut s, c.r)
+    push_hex2(mut s, c.g)
+    push_hex2(mut s, c.b)
+    if c.a != 255 { push_hex2(mut s, c.a) }
+    s
+}
+
+/// The color dark mode shows for `c`: CSS `invert(93%) hue-rotate(180deg)`, as Excalidraw does.
+pub fn Color.dark(c: Color) -> Color {
+    if c.a == 0 { return c }
+    let r = invert93(c.r)
+    let g = invert93(c.g)
+    let b = invert93(c.b)
+    // The hue-rotate(180deg) matrix of the CSS filter spec: cos = -1, sin = 0.
+    Color {
+        r: unit_u8(r * -0.574 + g * 1.430 + b * 0.144)
+        g: unit_u8(r * 0.426 + g * 0.430 + b * 0.144)
+        b: unit_u8(r * 0.426 + g * 1.430 + b * -0.856)
+        a: c.a
+    }
+}
+
+priv fn invert93(v: u8) -> f64 {
+    let x = v.to_f64() / 255.0
+    0.93 - x * 0.86
+}
+
+priv fn unit_u8(v: f64) -> u8 { std.f64.round(std.f64.clamp(v, 0.0, 1.0) * 255.0).to_u8() }
+
+pub const ZOOM_MIN: f64 = 0.1
+pub const ZOOM_MAX: f64 = 10.0
+
+/// World-to-screen: `sx = (wx - x) * zoom`.
+@derive(Copy, Eq, Show)
+pub struct Camera { pub x: f64 = 0.0, pub y: f64 = 0.0, pub zoom: f64 = 1.0 }
+
+pub fn Camera.to_screen(c: Camera, p: Pt) -> Pt { Pt { x: (p.x - c.x) * c.zoom, y: (p.y - c.y) * c.zoom } }
+
+pub fn Camera.to_world(c: Camera, p: Pt) -> Pt { Pt { x: p.x / c.zoom + c.x, y: p.y / c.zoom + c.y } }
+
+/// `c` moved so the content follows a drag of `dx, dy` screen points.
+pub fn Camera.panned(c: Camera, dx: f64, dy: f64) -> Camera { Camera { x: c.x - dx / c.zoom, y: c.y - dy / c.zoom, zoom: c.zoom } }
+
+/// `c` at `zoom`, clamped, with the world point under screen point `at` held still.
+pub fn Camera.zoomed(c: Camera, at: Pt, zoom: f64) -> Camera {
+    let z = std.f64.clamp(if std.f64.is_finite(zoom) { zoom } else { c.zoom }, ZOOM_MIN, ZOOM_MAX)
+    let w = c.to_world(at)
+    Camera { x: w.x - at.x / z, y: w.y - at.y / z, zoom: z }
+}
+
+/// The world box a `vw` by `vh` screen shows.
+pub fn Camera.view_box(c: Camera, vw: f64, vh: f64) -> Aabb {
+    Aabb { x0: c.x, y0: c.y, x1: c.x + vw / c.zoom, y1: c.y + vh / c.zoom }
+}
+
+/// The camera that shows all of `b` in a `vw` by `vh` screen with `pad` points to spare.
+pub fn Camera.fit(b: Aabb, vw: f64, vh: f64, pad: f64, max_zoom: f64) -> Camera {
+    let w = std.f64.max(b.w(), 1.0)
+    let h = std.f64.max(b.h(), 1.0)
+    let z = std.f64.min(std.f64.max(vw - pad * 2.0, 1.0) / w, std.f64.max(vh - pad * 2.0, 1.0) / h)
+    let zoom = std.f64.clamp(z, ZOOM_MIN, max_zoom)
+    let c = b.center()
+    Camera { x: c.x - vw * 0.5 / zoom, y: c.y - vh * 0.5 / zoom, zoom }
+}
+
+/// `Other` is an Excalidraw type this app does not draw yet (image, frame, embed). It keeps its
+/// place, moves with a selection, and saves back unchanged.
+@derive(Copy, Eq, Show)
+pub enum Kind { Rect, Diamond, Ellipse, Line, Arrow, Freedraw, Text, Other }
+
+pub fn Kind.is_linear(k: Kind) -> bool { k is .Line | .Arrow }
+
+pub fn Kind.has_points(k: Kind) -> bool { k is .Line | .Arrow | .Freedraw }
+
+/// Shapes an arrow end can attach to and text can sit in.
+pub fn Kind.is_box(k: Kind) -> bool { k is .Rect | .Diamond | .Ellipse }
+
+@derive(Copy, Eq, Show)
+pub enum FillStyle { Solid, Hachure, CrossHatch, Zigzag }
+
+@derive(Copy, Eq, Show)
+pub enum StrokeStyle { Solid, Dashed, Dotted }
+
+/// Excalidraw's `roundness.type`.
+@derive(Copy, Eq, Show)
+pub enum Roundness { Sharp, Legacy, Proportional, Adaptive }
+
+@derive(Copy, Eq, Show)
+pub enum Arrowhead { None, Other, Arrow, Bar, Circle, CircleOutline, Triangle, TriangleOutline, Diamond, DiamondOutline }
+
+@derive(Copy, Eq, Show)
+pub enum Align { Left, Center, Right }
+
+@derive(Copy, Eq, Show)
+pub enum VAlign { Top, Middle, Bottom }
+
+/// One end of an arrow attached to a shape. `rest` is the other JSON fields of the binding.
+@derive(Eq, Show)
+pub struct Binding { pub id: str, pub rest: str = "" }
+
+/// One element of a drawing. Elements are values: undo keeps whole copies of them.
+pub struct Element {
+    pub id: str
+    pub kind: Kind
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub angle: f64 = 0.0
+    pub stroke: Color = Color { r: 30, g: 30, b: 30 }
+    pub bg: Color = Color { r: 0, g: 0, b: 0, a: 0 }
+    pub fill: FillStyle = .Solid
+    pub stroke_width: f64 = 2.0
+    pub stroke_style: StrokeStyle = .Solid
+    pub roughness: f64 = 1.0
+    pub opacity: f64 = 100.0
+    pub round: Roundness = .Sharp
+    pub seed: u32 = 1
+    pub version: u64 = 1
+    pub deleted: bool = false
+    pub locked: bool = false
+    pub points: Vec<Pt> = []
+    pub pressures: Vec<f64> = []
+    pub simulate_pressure: bool = true
+    /// How far the ink moves toward each new point, from Excalidraw's `strokeOptions`.
+    pub follow: f64 = 0.575
+    pub start_bind: Option<Binding> = .None
+    pub end_bind: Option<Binding> = .None
+    pub start_head: Arrowhead = .None
+    pub end_head: Arrowhead = .None
+    pub elbowed: bool = false
+    /// The text as drawn, wrapped to the container; `original` is the text as typed.
+    pub text: str = ""
+    pub original: str = ""
+    pub auto_resize: bool = true
+    pub font_size: f64 = 20.0
+    pub font_family: u64 = 5
+    pub align: Align = .Left
+    pub valign: VAlign = .Top
+    pub line_height: f64 = 1.25
+    pub container: str = ""
+    pub groups: Vec<str> = []
+    /// Ids of the arrows and texts attached to this shape, in file order.
+    pub bound: Vec<str> = []
+    /// Whether the element is selected. It never reaches a file.
+    pub picked: bool = false
+    /// The Excalidraw type name when `kind` is `.Other`.
+    pub other_type: str = ""
+    /// Every field this app does not model, as `"key":value` pairs joined by commas.
+    pub extra: str = ""
+    /// Changes whenever the element's own outline does. Equal `rev` means equal strokes.
+    pub rev: u64 = 0
+    /// The element's slot in the geometry cache; `NO_SLOT` until the cache first sees it.
+    pub slot: u32 = 4294967295
+}
+
+pub const NO_SLOT: u32 = 4294967295
+
+pub fn Element.center(e: Element) -> Pt {
+    let b = e.local_box()
+    Pt { x: e.x + (b.x0 + b.x1) * 0.5, y: e.y + (b.y0 + b.y1) * 0.5 }
+}
+
+/// The unrotated box in the element's own coordinates.
+pub fn Element.local_box(e: Element) -> Aabb {
+    if e.kind.has_points() && e.points.len() > 0 {
+        let p0 = e.points[0]
+        let b = Aabb { x0: p0.x, y0: p0.y, x1: p0.x, y1: p0.y }
+        for p in e.points { b = b.include(p) }
+        b
+    } else {
+        Aabb.of_corners(Pt.new(0.0, 0.0), Pt.new(e.w, e.h))
+    }
+}
+
+/// The unrotated box in world coordinates.
+pub fn Element.frame(e: Element) -> Aabb {
+    let b = e.local_box()
+    Aabb { x0: b.x0 + e.x, y0: b.y0 + e.y, x1: b.x1 + e.x, y1: b.y1 + e.y }
+}
+
+/// The world box of the element's outline after rotation, without stroke width or jitter.
+pub fn Element.bounds(e: Element) -> Aabb {
+    let f = e.frame()
+    if e.angle == 0.0 { return f }
+    let c = f.center()
+    let p = Pt.new(f.x0, f.y0).rotate(c, e.angle)
+    let b = Aabb { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+    b = b.include(Pt.new(f.x1, f.y0).rotate(c, e.angle))
+    b = b.include(Pt.new(f.x1, f.y1).rotate(c, e.angle))
+    b.include(Pt.new(f.x0, f.y1).rotate(c, e.angle))
+}
+
+/// How far ink can fall outside `bounds`: stroke width, jitter, and arrowheads.
+pub fn Element.ink_pad(e: Element) -> f64 {
+    let head = if e.kind is .Arrow { 16.0 } else { 0.0 }
+    e.stroke_width + 4.0 + 3.0 * e.roughness + head
+}
+
+/// Recomputes `w`, `h` from the points and moves the origin to the first point, as Excalidraw
+/// stores linear elements.
+pub fn Element.normalize_points(mut e: Element) {
+    if !e.kind.has_points() || e.points.len() == 0 { return }
+    let o = e.points[0]
+    if o.x != 0.0 || o.y != 0.0 {
+        for p in mut e.points {
+            p.x -= o.x
+            p.y -= o.y
+        }
+        e.x += o.x
+        e.y += o.y
+    }
+    let b = e.local_box()
+    e.w = b.w()
+    e.h = b.h()
+}
