@@ -438,7 +438,8 @@ priv fn end_gesture(mut ed: Editor) {
 pub fn Editor.wheel(mut ed: Editor, at: Pt, dx: f64, dy: f64, zoom: bool) {
     ed.view_stamp += 1
     if zoom {
-        let k = std.f64.exp(std.f64.clamp(dy, -60.0, 60.0) * 0.01)
+        // A mouse wheel click reports a big step: cap it at about 10 percent.
+        let k = std.f64.exp(std.f64.clamp(dy, -10.0, 10.0) * 0.01)
         ed.cam = ed.cam.zoomed(at, ed.cam.zoom * k)
     } else {
         ed.cam = ed.cam.panned(dx, dy)

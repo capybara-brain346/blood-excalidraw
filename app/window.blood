@@ -47,7 +47,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v =>
         v.stack("canvas", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if !v.is_probe {
-                paint_scene(mut v, a.ed.doc, a.scene, a.ed.cam, w, h, a.look, true, std.u64.MAX)
+                paint_scene(mut v, a.ed.doc, a.scene, a.glyphs, a.ed.cam, w, h, a.look, true)
                 paint_overlay(mut v, a, w, h)
             }
         }

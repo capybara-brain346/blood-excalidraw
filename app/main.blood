@@ -95,15 +95,21 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Process, std.sys.Fs
         return 1
     }
     let app = App.new(move doc, args.dark)
+    app.glyphs = Glyphs.open(fonts)
     app.path = args.file
     app.perf.shown = args.perf || args.bench > 0
     app.ed.vw = 1280.0
     app.ed.vh = 800.0
     if app.ed.doc.els.len() > 0 { app.ed.zoom_to_fit() }
-    if draft { app.saved = std.u64.MAX }
+    if draft {
+        app.saved = std.u64.MAX
+        app.owns_draft = true
+    }
     app.bench_len = if args.bench > 0 { args.seconds } else { 0 }
     app.prepare()
-    window_loop(mut app, fonts)
+    let code = window_loop(mut app, fonts)
+    if args.bench > 0 { report_cpu(time_frames(mut app, 240)) }
+    code
 }
 
 fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env, ui.desktop.Host } {
@@ -119,7 +125,7 @@ fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdi
         { (s: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) -> () =>
             let star = if s.dirty() { " (edited)" } else { "" }
             sh.window_with(ui.app.MAIN, "${s.name()}$star - BloodDraw", ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.Size { w: 700.0, h: 480.0 }) }
+                kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.Size { w: 1060.0, h: 480.0 }) }
                 theme: if s.dark { .Dark } else { .Light }
             })
             sh.on_change { info => Msg.Window { w: info.w, h: info.h, focused: info.focused } }
@@ -161,7 +167,7 @@ fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdi
         a.perf.last_ns = now
     }
     autosave(mut a, true)
-    if a.dirty() && a.bench_len == 0 { 1 } else { 0 }
+    if a.is_safe() || a.bench_len > 0 { 0 } else { 1 }
 }
 
 priv fn report(a: App, open_ns: u64) needs { std.sys.Stdio } {
@@ -174,4 +180,10 @@ priv fn report(a: App, open_ns: u64) needs { std.sys.Stdio } {
     out("elements ${a.ed.doc.els.len()}\nframes ${v.len()}\nfps ${fixed(fps, 1)}")
     out("frame ms: p50 ${fixed(blooddraw.core.percentile(v, 0.5), 2)}, p95 ${fixed(blooddraw.core.percentile(v, 0.95), 2)}, p99 ${fixed(blooddraw.core.percentile(v, 0.99), 2)}")
     out("first frame ${fixed(open_ns.to_f64() / 1000000.0, 0)} ms\nmemory ${fixed(rss, 0)} MB")
+}
+
+priv fn report_cpu(move ms: Vec<f64>) needs { std.sys.Stdio } {
+    if ms.len() == 0 { return }
+    ms.sort_by({ x, y => blooddraw.core.f64_cmp(x, y) })
+    out("without the GPU, ms: p50 ${fixed(blooddraw.core.percentile(ms, 0.5), 2)}, p95 ${fixed(blooddraw.core.percentile(ms, 0.95), 2)}, p99 ${fixed(blooddraw.core.percentile(ms, 0.99), 2)}")
 }

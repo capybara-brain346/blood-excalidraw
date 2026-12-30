@@ -1,0 +1,121 @@
+/// The whole program below the operating system: window messages in, a file and pixels out.
+namespace blooddraw
+
+priv fn drag(mut a: App, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let m = blooddraw.core.Mods {}
+    update(mut a, .Down { x: x0, y: y0, button: .Left, clicks: 1, mods: m })
+    for i in 1..=5u64 {
+        let t = i.to_f32() / 5.0
+        update(mut a, .Move { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, mods: m })
+    }
+    update(mut a, .Up { x: x1, y: y1, mods: m })
+}
+
+/// Five rows of three labelled shapes, joined by arrows in reading order.
+priv fn draw_nodes(mut a: App) {
+    let tools = [blooddraw.core.Tool.Rect, .Diamond, .Ellipse]
+    let m = blooddraw.core.Mods {}
+    for i in 0..15u64 {
+        let x = 300.0 + (i % 3).to_f32() * 280.0
+        let y = 100.0 + (i / 3).to_f32() * 130.0
+        update(mut a, .Tool { tool: tools[i % 3] })
+        drag(mut a, x, y, x + 160.0, y + 80.0)
+        update(mut a, .Down { x: x + 80.0, y: y + 40.0, button: .Left, clicks: 2, mods: m })
+        update(mut a, .Up { x: x + 80.0, y: y + 40.0, mods: m })
+        update(mut a, .Text { text: "N $i" })
+        update(mut a, .Key { key: .Escape, mods: m })
+    }
+    for i in 0..14u64 {
+        if i % 3 == 2 { continue }
+        let x = 300.0 + (i % 3).to_f32() * 280.0
+        let y = 140.0 + (i / 3).to_f32() * 130.0
+        update(mut a, .Tool { tool: .Arrow })
+        drag(mut a, x + 162.0, y, x + 278.0, y)
+    }
+}
+
+test "a 15-node diagram survives undo, redo, save and reopen" {
+    provide { std.sys.SystemFs } {
+        let a = App.new(blooddraw.core.Doc.new(11), false)
+        a.ed.vw = 1280.0
+        a.ed.vh = 800.0
+        draw_nodes(mut a)
+        // Fifteen shapes, a label in each, ten arrows.
+        assert a.ed.doc.els.len() == 40
+        for e in a.ed.doc.els {
+            if e.kind is .Arrow { assert e.start_bind is .Some(_) && e.end_bind is .Some(_) }
+        }
+        let whole = blooddraw.core.save(a.ed.doc)
+        let steps: u64 = 0
+        while a.ed.doc.can_undo() {
+            update(mut a, .Do { what: .Undo })
+            steps += 1
+        }
+        assert a.ed.doc.els.len() == 0 && steps == 40
+        while a.ed.doc.can_redo() { update(mut a, .Do { what: .Redo }) }
+        assert blooddraw.core.save(a.ed.doc) == whole
+
+        let path = "/tmp/blooddraw-fifteen-nodes.excalidraw"
+        assert write_doc(mut a, path) && !a.dirty()
+        let back = read_doc(path)
+        assert back is .Ok(_)
+        if back is .Ok(d) { assert blooddraw.core.save(d) == whole }
+        std.sys.Fs.remove(path)?
+    }
+}
+
+/// How many pixels are close to an RGB colour.
+priv fn count(px: [u8], r: i64, g: i64, b: i64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + 3 < px.len {
+        if (px[i].to_i64() - b).abs() < 14 && (px[i + 1].to_i64() - g).abs() < 14 && (px[i + 2].to_i64() - r).abs() < 14 { n += 1 }
+        i += 4
+    }
+    n
+}
+
+test "the GPU paints shapes, fills and text, the same way each time" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let a = App.new(blooddraw.core.Doc.new(5), false)
+        update(mut a, .Tool { tool: .Rect })
+        update(mut a, .Style { edit: .Background(blooddraw.core.Color.rgb(0xa5d8ff)) })
+        update(mut a, .Style { edit: .Fill(.Solid) })
+        update(mut a, .Style { edit: .Stroke(blooddraw.core.Color.rgb(0xe03131)) })
+        drag(mut a, 100.0, 100.0, 300.0, 200.0)
+        let o = blooddraw.core.ExportOptions {}
+        let (px, w, h) = export_pixels(a.ed.doc, o, "assets/fonts", Glyphs.open("assets/fonts"))
+        assert w >= 200 && h >= 100
+        let scale = w * h
+        // The fill covers most of the picture, the outline is a thin line round it.
+        let blue = count(px, 0xa5, 0xd8, 0xff)
+        let red = count(px, 0xe0, 0x31, 0x31)
+        assert blue * 2 > scale && red > 400 && red * 10 < scale
+        let (again, _, _) = export_pixels(a.ed.doc, o, "assets/fonts", Glyphs.open("assets/fonts"))
+        assert px == again
+        // An empty page gives nothing to export.
+        let (none, _, _) = export_pixels(blooddraw.core.Doc.new(1), o, "assets/fonts", Glyphs.open("assets/fonts"))
+        assert none.len() == 0
+    }
+}
+
+test "turned text is painted turned" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let a = App.new(blooddraw.core.Doc.new(5), false)
+        let m = blooddraw.core.Mods {}
+        update(mut a, .Tool { tool: .Text })
+        update(mut a, .Down { x: 100.0, y: 100.0, button: .Left, clicks: 1, mods: m })
+        update(mut a, .Up { x: 100.0, y: 100.0, mods: m })
+        update(mut a, .Text { text: "llllllllll" })
+        update(mut a, .Key { key: .Escape, mods: m })
+        let o = blooddraw.core.ExportOptions {}
+        let (flat, w0, h0) = export_pixels(a.ed.doc, o, "assets/fonts", Glyphs.open("assets/fonts"))
+        a.ed.doc.els[0].angle = std.f64.PI / 2.0
+        let (up, w1, h1) = export_pixels(a.ed.doc, o, "assets/fonts", Glyphs.open("assets/fonts"))
+        // Lying text becomes standing text with about the same amount of ink.
+        assert w0 > h0 && h1 > w1
+        let ink0 = count(flat, 0x1e, 0x1e, 0x1e)
+        let ink1 = count(up, 0x1e, 0x1e, 0x1e)
+        assert ink0 > 100 && ink1 * 2 > ink0 && ink1 < ink0 * 2
+    }
+}

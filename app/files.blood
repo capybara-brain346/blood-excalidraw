@@ -45,6 +45,9 @@ pub fn read_doc(path: str) -> Result<blooddraw.core.Doc, str> needs { std.sys.Fs
     .Ok(d)
 }
 
+/// Whether closing the program now loses nothing.
+pub fn App.is_safe(a: App) -> bool { if a.path == "" { a.ed.doc.stamp == a.drafted } else { !a.dirty() } }
+
 /// Writes through a temporary file, so a crash never leaves half a drawing.
 pub fn write_doc(mut a: App, path: str) -> bool needs { std.sys.Fs } {
     let text = blooddraw.core.save(a.ed.doc)
@@ -77,12 +80,21 @@ priv fn ask_open() -> str needs { ui.desktop.Host } {
 }
 
 /// Asks where to save. Without a native panel the file goes in the current folder.
-priv fn ask_save(name: str, ext: str) -> str needs { ui.desktop.Host } {
-    let got = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some("Save"), default_name: .Some(name.clone()), allowed_extensions: [ext.clone()] }) catch { _ => return name.clone() }
+priv fn ask_save(name: str, ext: str) -> str needs { ui.desktop.Host, std.sys.Fs } {
+    let got = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some("Save"), default_name: .Some(name.clone()), allowed_extensions: [ext.clone()] }) catch { _ => return free_name(name, ext) }
     match got {
         .Some(p) => p.clone()
         .None => ""
     }
+}
+
+/// `name`, or the first numbered name that does not replace a file.
+priv fn free_name(name: str, ext: str) -> str needs { std.sys.Fs } {
+    if !exists(name) { return name.clone() }
+    let stem = with_extension(name, "")
+    let i: u64 = 2
+    while exists("${stem[0..stem.len() - 1]}-$i.$ext") { i += 1 }
+    "${stem[0..stem.len() - 1]}-$i.$ext"
 }
 
 /// Carries out one wish. The clipboard needs the window, so its text comes in and goes out here.
@@ -104,7 +116,7 @@ pub fn grant(mut a: App, w: Wish, clip: str, fonts: str) -> str needs { std.sys.
         .CopySvg => return blooddraw.core.svg(mut a.ed.doc, mut a.scene, blooddraw.core.ExportOptions { dark: a.dark })
         .NewFile => {
             autosave(mut a, true)
-            if a.path == "" && a.dirty() { return "" }
+            a.owns_draft = false
             a.show(blooddraw.core.Doc.new(seed()), "")
         }
         .Open => {
@@ -112,7 +124,10 @@ pub fn grant(mut a: App, w: Wish, clip: str, fonts: str) -> str needs { std.sys.
             if p == "" { return "" }
             autosave(mut a, true)
             match read_doc(p) {
-                .Ok(d) => a.show(d.clone(), p)
+                .Ok(d) => {
+                    a.show(d.clone(), p)
+                    a.owns_draft = false
+                }
                 .Err(why) => a.say(why)
             }
         }
@@ -121,7 +136,10 @@ pub fn grant(mut a: App, w: Wish, clip: str, fonts: str) -> str needs { std.sys.
             let p = if w is .Save && a.path != "" { a.path.clone() } else { ask_save(if a.path == "" { "Untitled.excalidraw" } else { a.name().clone() }, "excalidraw") }
             if p == "" { return "" }
             if write_doc(mut a, p) {
-                if a.path == "" { drop_draft() }
+                if a.path == "" && a.owns_draft {
+                    drop_draft()
+                    a.owns_draft = false
+                }
                 a.path = p.clone()
                 a.say("Saved ${a.name()}")
             } else {
@@ -153,15 +171,15 @@ pub fn export_to(mut d: blooddraw.core.Doc, path: str, o: blooddraw.core.ExportO
         std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { _ => return false }
         return true
     }
-    export_png(d, path, o, fonts)
+    export_png(d, path, o, fonts, Glyphs.open(fonts))
 }
 
 priv fn drop_draft() needs { std.sys.Fs, std.sys.Env } { std.sys.Fs.remove(draft_path()) catch { _ => return } }
 
 /// Saves a changed drawing once the hand has rested for two seconds, or at once with `now`. A
-/// drawing without a name goes to the draft file.
+/// drawing without a name goes to the draft file, and an older draft is kept beside it.
 pub fn autosave(mut a: App, now: bool) needs { std.sys.Fs, std.sys.Env } {
-    if !a.dirty() || a.bench_len > 0 { return }
+    if a.is_safe() || a.bench_len > 0 { return }
     if now { a.ed.finish_text() }
     else if a.ed.busy() || std.perf.now_ns() < a.changed_ns + 2000000000 { return }
     if a.path != "" {
@@ -171,5 +189,13 @@ pub fn autosave(mut a: App, now: bool) needs { std.sys.Fs, std.sys.Env } {
     let p = draft_path()
     let home = std.sys.Env.var("HOME") ?? "."
     std.sys.Fs.create_dir("$home/.blooddraw") catch { _ => {} }
-    let _ = write_doc(mut a, p)
+    if !a.owns_draft && exists(p) {
+        // Another unnamed drawing is there. Set it aside instead of writing over it.
+        let aside = free_name("$home/.blooddraw/older-draft.excalidraw", "excalidraw")
+        std.sys.Fs.rename(p, aside) catch { _ => return }
+    }
+    a.owns_draft = true
+    let text = blooddraw.core.save(a.ed.doc)
+    std.sys.Fs.write_atomic(p, std.bytes.of_str(text)) catch { _ => return }
+    a.drafted = a.ed.doc.stamp
 }

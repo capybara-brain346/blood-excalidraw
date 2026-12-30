@@ -437,11 +437,20 @@ pub fn Editor.shown_style(ed: Editor) -> Style {
     let .Some(i) = at else { return s }
     let e = ed.doc.els[i]
     let t = if e.kind is .Text { i } else { label_of(ed.doc, i) ?? i }
+    // In a mixed selection each setting comes from the first element that has it.
+    let r = i
+    for k in i..ed.doc.els.len() {
+        if ed.doc.els[k].picked && ed.doc.els[k].kind is .Arrow {
+            r = k
+            break
+        }
+    }
+    let a = ed.doc.els[r]
     Style {
         stroke: e.stroke, bg: e.bg, fill: e.fill, stroke_width: e.stroke_width, stroke_style: e.stroke_style
         roughness: e.roughness, opacity: e.opacity, rounded: !(e.round is .Sharp)
-        arrow: if e.elbowed { .Elbow } else if e.round is .Sharp { .Sharp } else { .Round }
-        start_head: e.start_head, end_head: e.end_head
+        arrow: if a.elbowed { .Elbow } else if a.round is .Sharp { .Sharp } else { .Round }
+        start_head: a.start_head, end_head: a.end_head
         font_size: ed.doc.els[t].font_size, font_family: ed.doc.els[t].font_family, align: ed.doc.els[t].align
     }
 }

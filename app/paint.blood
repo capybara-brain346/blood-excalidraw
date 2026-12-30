@@ -139,6 +139,18 @@ priv fn draw_segs<Msg>(mut k: Ink, mut v: ui.View<Msg>, segs: Vec<blooddraw.core
     }
 }
 
+/// A pencil stroke has far more points than a small picture of it can show: joins them four by four.
+priv fn draw_strided<Msg>(mut k: Ink, mut v: ui.View<Msg>, segs: Vec<blooddraw.core.Seg>, m: Affine, zoom: f32, ink: ui.Color) {
+    let i: u64 = 0
+    while i < segs.len() {
+        let last = segs[std.num.min(i + 3, segs.len() - 1)]
+        let (x0, y0) = m.at(segs[i].x0, segs[i].y0)
+        let (x1, y1) = m.at(last.x1, last.y1)
+        k.line(mut v, x0, y0, x1, y1, std.f32.max(last.half_w * zoom, MIN_HALF) * 2.0, ink)
+        i += 4
+    }
+}
+
 priv fn draw_tris<Msg>(k: Ink, mut v: ui.View<Msg>, tris: Vec<blooddraw.core.Tri>, m: Affine, ink: ui.Color) {
     for t in tris {
         k.tri(
@@ -150,7 +162,7 @@ priv fn draw_tris<Msg>(k: Ink, mut v: ui.View<Msg>, tris: Vec<blooddraw.core.Tri
 /// Paints the page, the grid and every prepared element. Allocates nothing once the frame's lists
 /// have grown to the size of the drawing.
 pub fn paint_scene<Msg>(
-    mut v: ui.View<Msg>, d: blooddraw.core.Doc, s: blooddraw.core.Scene, cam: blooddraw.core.Camera, w: f32, h: f32, look: Look, grid: bool, skip: u64,
+    mut v: ui.View<Msg>, d: blooddraw.core.Doc, s: blooddraw.core.Scene, g: Glyphs, cam: blooddraw.core.Camera, w: f32, h: f32, look: Look, grid: bool,
 ) {
     if grid { paint_grid(mut v, cam, w, h, look) }
     for layer in 0..s.layers() {
@@ -158,21 +170,29 @@ pub fn paint_scene<Msg>(
         let to = s.starts[layer + 1]
         let ink = Ink.open(mut v, "ink$layer", w, h)
         let texts = false
+        let turned = false
         for i in from..to {
             let it = s.items[i]
             let ix = it.ix.to_u64()
-            if d.els[ix].kind is .Text && !(it.detail is .Dot) { texts = true } else { paint_shape(mut ink, mut v, d.els[ix], s, it.detail, cam, look) }
+            if d.els[ix].kind is .Text && !(it.detail is .Dot) {
+                texts = true
+                if d.els[ix].angle != 0.0 { turned = true }
+            } else { paint_shape(mut ink, mut v, d.els[ix], s, it.detail, cam, look) }
         }
         ink.close(mut v)
         if texts {
             v.stack("text$layer", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
                 for i in from..to {
                     let ix = s.items[i].ix.to_u64()
-                    if d.els[ix].kind is .Text && d.els[ix].angle == 0.0 && !(s.items[i].detail is .Dot) { paint_text(mut v, d.els[ix], cam, look, ix == skip, 0.0, 0.0) }
+                    if d.els[ix].kind is .Text && d.els[ix].angle == 0.0 && !(s.items[i].detail is .Dot) { paint_text(mut v, d.els[ix], cam, look) }
                 }
-                for i in from..to {
-                    let ix = s.items[i].ix.to_u64()
-                    if d.els[ix].kind is .Text && d.els[ix].angle != 0.0 && !(s.items[i].detail is .Dot) { paint_turned_text(mut v, d.els[ix], cam, look, ix == skip) }
+                if turned {
+                    let ink = Ink.open(mut v, "turned", w, h)
+                    for i in from..to {
+                        let ix = s.items[i].ix.to_u64()
+                        if d.els[ix].kind is .Text && d.els[ix].angle != 0.0 && !(s.items[i].detail is .Dot) { paint_turned_text(mut ink, mut v, d.els[ix], g, cam, look) }
+                    }
+                    ink.close(mut v)
                 }
             }
         }
@@ -209,9 +229,21 @@ priv fn paint_shape<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Elem
     if g.heads.len() > 0 { draw_tris(k, mut v, g.heads, m, if g.heads_hollow { look.page } else { stroke }) }
     // Overlapping round ends show as dark beads on see-through ink.
     let caps: u32 = if alpha < 1.0 && !(e.kind is .Freedraw) { 0u32 } else { ui.CAP_ROUND }
-    draw_segs(mut k, mut v, g.hatch1, m, zoom, bg, caps)
+    let light = !(detail is .Full)
+    if light && g.hatch1.len() > 0 && zoom * e.stroke_width.to_f32() < 0.5 {
+        // The gaps are under two points wide here: one pale bar looks the same as a hundred lines.
+        let part: f32 = if e.kind is .Diamond { 0.25 } else if e.kind is .Ellipse { 0.35 } else { 0.45 }
+        let w = e.w.to_f32()
+        let h = e.h.to_f32()
+        let (x0, y0) = m.at(w * (0.5 - part), h * 0.5)
+        let (x1, y1) = m.at(w * (0.5 + part), h * 0.5)
+        k.stroke(mut v, x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1, h * part * zoom, true, 0u32, bg.with_alpha(bg.a * 0.5))
+    } else {
+        draw_segs(mut k, mut v, g.hatch1, m, zoom, bg, caps)
+    }
     if detail is .Full { draw_segs(mut k, mut v, g.hatch2, m, zoom, bg, caps) }
-    draw_segs(mut k, mut v, g.pass1, m, zoom, stroke, caps)
+    if light && e.kind is .Freedraw { draw_strided(mut k, mut v, g.pass1, m, zoom, stroke) }
+    else { draw_segs(mut k, mut v, g.pass1, m, zoom, stroke, caps) }
     if detail is .Full { draw_segs(mut k, mut v, g.pass2, m, zoom, stroke, caps) }
 }
 
@@ -238,15 +270,15 @@ priv fn paint_stand_in<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.E
 }
 
 /// Draws each line of `e` on the open group, `ox, oy` screen points from where the camera puts it.
-priv fn paint_text<Msg>(mut v: ui.View<Msg>, e: blooddraw.core.Element, cam: blooddraw.core.Camera, look: Look, typing: bool, ox: f32, oy: f32) {
+priv fn paint_text<Msg>(mut v: ui.View<Msg>, e: blooddraw.core.Element, cam: blooddraw.core.Camera, look: Look) {
     let z = cam.zoom
     let size = (e.font_size * z).to_f32()
     if size < 1.5 { return }
     let face = blooddraw.core.Face.of(e.font_family)
     let color = to_ui(if look.dark { e.stroke.dark() } else { e.stroke }, (e.opacity / 100.0).to_f32())
     let line = (e.font_size * e.line_height * z).to_f32()
-    let x = ((e.x - cam.x) * z).to_f32() + ox
-    let y = ((e.y - cam.y) * z).to_f32() + oy
+    let x = ((e.x - cam.x) * z).to_f32()
+    let y = ((e.y - cam.y) * z).to_f32()
     let w = (e.w * z).to_f32()
     // The box is wider than the text, so the toolkit never cuts a line short.
     let slack = size * 4.0
@@ -268,14 +300,44 @@ priv fn paint_text<Msg>(mut v: ui.View<Msg>, e: blooddraw.core.Element, cam: blo
     }
 }
 
-priv fn paint_turned_text<Msg>(mut v: ui.View<Msg>, e: blooddraw.core.Element, cam: blooddraw.core.Camera, look: Look, typing: bool) {
-    let w = (e.w * cam.zoom).to_f32()
-    let h = (e.h * cam.zoom).to_f32()
-    let x = ((e.x - cam.x) * cam.zoom).to_f32()
-    let y = ((e.y - cam.y) * cam.zoom).to_f32()
-    let turn = v.style(ui.Style { rotation: (e.angle * 180.0 / std.f64.PI).to_f32() })
-    let place = v.style(ui.Style { pad: ui.Insets { left: x, top: y } })
-    v.stack("place-${e.id}", ui.Box { style: place }) { mut v =>
-        v.stack("turn-${e.id}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: turn }) { mut v => paint_text(mut v, e, cam, look, typing, -x, -y) }
+/// Turned text, letter by letter, as triangles.
+priv fn paint_turned_text<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Element, g: Glyphs, cam: blooddraw.core.Camera, look: Look) {
+    let face = blooddraw.core.Face.of(e.font_family)
+    let color = to_ui(if look.dark { e.stroke.dark() } else { e.stroke }, (e.opacity / 100.0).to_f32())
+    let m = Affine.of(e, cam)
+    let size = e.font_size
+    let y = blooddraw.core.baseline_ems(face, e.line_height) * size
+    let at: u64 = 0
+    while at <= e.text.len() {
+        let end = blooddraw.core.line_end(e.text, at)
+        let spare = e.w - blooddraw.core.text_ems(e.text, at, end, face) * size
+        let x = match e.align {
+            .Left => 0.0
+            .Center => spare / 2.0
+            .Right => spare
+        }
+        while at < end {
+            let (cp, next) = blooddraw.core.char_at(e.text, at)
+            if g.find(face, cp) is .Some(ix) {
+                for t in g.letters[ix].tris {
+                    k.tri(
+                        mut v, m.at((x + t.a.x * size).to_f32(), (y + t.a.y * size).to_f32()), m.at((x + t.b.x * size).to_f32(), (y + t.b.y * size).to_f32())
+                        m.at((x + t.c.x * size).to_f32(), (y + t.c.y * size).to_f32()), color,
+                    )
+                }
+                // Triangles have hard edges. A hairline on the outline smooths them.
+                if color.a >= 1.0 {
+                    for q in g.letters[ix].sides {
+                        let (x0, y0) = m.at((x + q.x0 * size).to_f32(), (y + q.y0 * size).to_f32())
+                        let (x1, y1) = m.at((x + q.x1 * size).to_f32(), (y + q.y1 * size).to_f32())
+                        k.stroke(mut v, x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1, 0.25, true, 0u32, color)
+                    }
+                }
+            }
+            x += blooddraw.core.text_ems(e.text, at, next, face) * size
+            at = next
+        }
+        y += size * e.line_height
+        at = end + 1
     }
 }

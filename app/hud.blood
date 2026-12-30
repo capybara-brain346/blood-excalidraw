@@ -222,6 +222,12 @@ priv fn word_button(mut v: ui.View<Msg>, key: str, text: str, w: f32, s: Skin, m
     v.button_box(key, text, .Fixed { pt: w }, .Fixed { pt: 30.0 }, s.button, move msg)
 }
 
+/// A narrow button with a word on it, without the inner margin of an ordinary button.
+priv fn word_choice(mut v: ui.View<Msg>, text: str, w: f32, on: bool, s: Skin, move msg: Msg) {
+    v.row(text, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: if on { s.on } else { s.button } }) { mut v => v.text("t", text, s.small) }
+    v.on_click(move msg)
+}
+
 pub fn paint_hud(mut v: ui.View<Msg>, a: App) {
     let k = a.look
     let s = skin(mut v, k)
@@ -229,9 +235,9 @@ pub fn paint_hud(mut v: ui.View<Msg>, a: App) {
     let h = a.ed.vh.to_f32()
     place(mut v, "at-tools", (w - 446.0) / 2.0, 12.0) { mut v => tools(mut v, a, s) }
     place(mut v, "at-file", 12.0, 12.0) { mut v => file_bar(mut v, a, s) }
-    place(mut v, "at-zoom", 12.0, h - 52.0) { mut v => zoom_bar(mut v, a, s) }
+    place(mut v, "at-zoom", w - 258.0, h - 52.0) { mut v => zoom_bar(mut v, a, s) }
     if wants_style(a) { place(mut v, "at-style", 12.0, 66.0) { mut v => style_panel(mut v, a, s) } }
-    if a.perf.shown { place(mut v, "at-perf", w - 222.0, 12.0) { mut v => perf_panel(mut v, a, s) } }
+    if a.perf.shown { place(mut v, "at-perf", w - 252.0, 12.0) { mut v => perf_panel(mut v, a, s) } }
     if a.note != "" {
         place(mut v, "at-note", w / 2.0 - 180.0, h - 52.0) { mut v =>
             v.row("note", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: s.panel }) { mut v => v.text("t", a.note, s.small) }
@@ -321,10 +327,14 @@ priv fn choices(mut v: ui.View<Msg>, title: str, list: [(Icon, bool, blooddraw.c
     }
 }
 
-/// Which parts of the panel matter: shape, line, arrow, text.
-priv fn kinds(a: App) -> (bool, bool, bool, bool) {
+/// Which kinds of element the panel speaks about.
+@derive(Copy)
+struct Parts { shape: bool, line: bool, pen: bool, arrow: bool, text: bool }
+
+priv fn kinds(a: App) -> Parts {
     let shape = a.ed.tool is .Rect | .Diamond | .Ellipse
-    let line = a.ed.tool is .Line | .Pencil
+    let line = a.ed.tool is .Line
+    let pen = a.ed.tool is .Pencil
     let arrow = a.ed.tool is .Arrow
     let text = a.ed.tool is .Text || a.ed.is_editing()
     if a.ed.tool is .Select {
@@ -332,25 +342,25 @@ priv fn kinds(a: App) -> (bool, bool, bool, bool) {
             if !a.ed.doc.els[i].picked { continue }
             let kind = a.ed.doc.els[i].kind
             if kind.is_box() { shape = true }
-            if kind is .Line | .Freedraw { line = true }
+            if kind is .Line { line = true }
+            if kind is .Freedraw { pen = true }
             if kind is .Arrow { arrow = true }
             if kind is .Text { text = true }
         }
         // A label has text settings of its own.
         if (shape || arrow) && a.ed.single() is .Some(i) && blooddraw.core.label_of(a.ed.doc, i) is .Some(_) { text = true }
     }
-    (shape, line, arrow, text)
+    Parts { shape, line, pen, arrow, text }
 }
 
 priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
     let k = a.look
     let now = a.ed.shown_style()
-    let (shape, line, arrow, text) = kinds(a)
-    let ink = shape || line || arrow
-    v.col("style", ui.Box { w: .Fixed { pt: 198.0 }, h: .Hug, gap: 5.0, pad: ui.Insets.all(12.0), style: s.panel }) { mut v =>
+    let Parts { shape, line, pen, arrow, text } = kinds(a)
+    v.scroll("style", ui.Box { w: .Fixed { pt: 198.0 }, h: .Hug, max_h: std.f32.max(a.ed.vh.to_f32() - 78.0, 100.0), gap: 5.0, pad: ui.Insets.all(12.0), style: s.panel }) { mut v =>
         v.text("t-stroke", "Stroke", s.muted)
         swatches(mut v, "stroke", [0x1e1e1eu32, 0xe03131, 0x2f9e44, 0x1971c2, 0xf08c00], false, now.stroke, a, false)
-        if shape || line {
+        if shape || line || pen {
             v.text("t-back", "Background", s.muted)
             swatches(mut v, "back", [0xffc9c9u32, 0xb2f2bb, 0xa5d8ff, 0xffec99], true, now.bg, a, true)
             if !now.bg.is_clear() {
@@ -360,13 +370,13 @@ priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
                 ], s, k)
             }
         }
-        if ink {
+        if shape || line || pen || arrow {
             choices(mut v, "Stroke width", [
                 (Icon.Width { w: 1.5 }, now.stroke_width == 1.0, blooddraw.core.StyleEdit.Width(1.0)), (Icon.Width { w: 3.0 }, now.stroke_width == 2.0, .Width(2.0)),
                 (Icon.Width { w: 5.0 }, now.stroke_width == 4.0, .Width(4.0)),
             ], s, k)
         }
-        if shape || arrow || a.ed.tool is .Line {
+        if shape || arrow || line {
             choices(mut v, "Stroke style", [
                 (Icon.Solid, now.stroke_style is .Solid, blooddraw.core.StyleEdit.Line(.Solid)), (Icon.Dashed, now.stroke_style is .Dashed, .Line(.Dashed)),
                 (Icon.Dotted, now.stroke_style is .Dotted, .Line(.Dotted)),
@@ -376,7 +386,7 @@ priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
                 (Icon.Rough { r: 2 }, now.roughness == 2.0, .Rough(2.0)),
             ], s, k)
         }
-        if shape && !(a.ed.tool is .Ellipse) || a.ed.tool is .Line {
+        if shape && !(a.ed.tool is .Ellipse) || line {
             choices(mut v, "Edges", [(Icon.Sharp, !now.rounded, blooddraw.core.StyleEdit.Rounded(false)), (Icon.Round, now.rounded, .Rounded(true))], s, k)
         }
         if arrow {
@@ -394,14 +404,14 @@ priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
             v.text("t-size", "Font size", s.muted)
             v.row("size", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
                 for (name, pt) in [("S", 16.0f64), ("M", 20.0), ("L", 28.0), ("XL", 36.0)] {
-                    v.button_box(name, name, .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, if now.font_size == pt { s.on } else { s.button }, .Style { edit: .FontSize(pt) })
+                    word_choice(mut v, name, 30.0, now.font_size == pt, s, .Style { edit: .FontSize(pt) })
                 }
             }
             v.text("t-font", "Font", s.muted)
             v.row("font", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
                 for (name, id) in [("Hand", 5u64), ("Normal", 6), ("Code", 8)] {
                     let on = blooddraw.core.Face.of(now.font_family) == blooddraw.core.Face.of(id)
-                    v.button_box(name, name, .Fixed { pt: 52.0 }, .Fixed { pt: 30.0 }, if on { s.on } else { s.button }, .Style { edit: .Font(id) })
+                    word_choice(mut v, name, 52.0, on, s, .Style { edit: .Font(id) })
                 }
             }
             choices(mut v, "Text align", [
@@ -413,7 +423,7 @@ priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
         v.row("opacity", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
             for o in [20.0f64, 40.0, 60.0, 80.0, 100.0] {
                 let name = "${o.to_u64()}"
-                v.button_box(name, name, .Fixed { pt: 30.0 }, .Fixed { pt: 26.0 }, if now.opacity == o { s.on } else { s.button }, .Style { edit: .Opacity(o) })
+                word_choice(mut v, name, 30.0, now.opacity == o, s, .Style { edit: .Opacity(o) })
             }
         }
         if a.ed.tool is .Select && !a.ed.is_editing() {
@@ -447,7 +457,7 @@ pub fn fixed(v: f64, places: u64) -> str {
 
 priv fn perf_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
     let p = a.perf
-    v.col("perf", ui.Box { w: .Fixed { pt: 210.0 }, h: .Hug, gap: 3.0, pad: ui.Insets.all(10.0), style: s.panel }) { mut v =>
+    v.col("perf", ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug, gap: 3.0, pad: ui.Insets.all(10.0), style: s.panel }) { mut v =>
         v.text("fps", "${fixed(p.fps, 0)} fps", s.small)
         v.text("frame", "frame p50 ${fixed(p.p50, 2)} ms, p99 ${fixed(p.p99, 2)} ms", s.small)
         v.text("prep", "cull and layer ${fixed(p.prepare_ms, 2)} ms", s.small)

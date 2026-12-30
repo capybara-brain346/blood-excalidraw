@@ -147,3 +147,12 @@ priv fn wrap_line(s: str, from: u64, to: u64, room: f64, f: Face, mut out: str) 
         at = end
     }
 }
+
+/// The code point at byte `at`, and where the next one starts.
+pub fn char_at(s: str, at: u64) -> (u32, u64) {
+    let b = s.byte(at).to_u32()
+    let next = next_char(s, at)
+    let cp = if b < 0x80 { b } else if b >= 0xF0 { b & 0x07 } else if b >= 0xE0 { b & 0x0F } else { b & 0x1F }
+    for i in at + 1..next { cp = (cp << 6) | (s.byte(i).to_u32() & 0x3F) }
+    (cp, next)
+}

@@ -1,7 +1,7 @@
 /// PNG export through an offscreen GPU surface: the same painter as the window.
 namespace blooddraw
 
-struct Shot { doc: blooddraw.core.Doc, scene: blooddraw.core.Scene, cam: blooddraw.core.Camera, w: f32, h: f32, look: Look, background: bool }
+struct Shot { doc: blooddraw.core.Doc, glyphs: Glyphs, scene: blooddraw.core.Scene, cam: blooddraw.core.Camera, w: f32, h: f32, look: Look, background: bool }
 
 @derive(Copy, Eq)
 enum NoMsg { Never }
@@ -9,7 +9,7 @@ enum NoMsg { Never }
 priv fn draw_shot(s: Shot, mut v: ui.View<NoMsg>) {
     let page = v.style(ui.Style { bg: .Some(if s.background { s.look.page } else { ui.Color.clear() }) })
     v.stack("page", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, style: page }) { mut v =>
-        paint_scene(mut v, s.doc, s.scene, s.cam, s.w, s.h, s.look, false, std.u64.MAX)
+        paint_scene(mut v, s.doc, s.scene, s.glyphs, s.cam, s.w, s.h, s.look, false)
     }
 }
 
@@ -21,10 +21,10 @@ pub fn load_fonts(mut sh: ui.Window, dir: str) -> bool needs { ui.WindowHost } {
     a && b && c
 }
 
-/// Renders `doc` to a PNG at `path`. Big drawings are scaled down to fit a GPU texture.
-pub fn export_png(doc: blooddraw.core.Doc, path: str, o: blooddraw.core.ExportOptions, fonts: str) -> bool needs { ui.WindowHost } {
+/// Draws `doc` on an offscreen GPU surface. The caller closes the window.
+priv fn render(doc: blooddraw.core.Doc, o: blooddraw.core.ExportOptions, fonts: str, move g: Glyphs) -> Option<ui.Window> needs { ui.WindowHost } {
     let d = blooddraw.core.copy_for_export(doc, o)
-    let .Some(b) = blooddraw.core.export_box(mut d, o) else { return false }
+    let .Some(b) = blooddraw.core.export_box(mut d, o) else { return .None }
     let most = std.f64.max(b.w(), b.h())
     let zoom = if most > 4000.0 { 4000.0 / most } else { 1.0 }
     let w = std.f64.max(std.f64.ceil(b.w() * zoom), 1.0)
@@ -32,21 +32,68 @@ pub fn export_png(doc: blooddraw.core.Doc, path: str, o: blooddraw.core.ExportOp
     let cam = blooddraw.core.Camera { x: b.x0, y: b.y0, zoom }
     let scene = blooddraw.core.Scene.new()
     scene.prepare(mut d, cam, w, h)
+    g.prepare(d, scene)
     let page = d.bg
-    let shot = Shot { doc: move d, scene: move scene, cam, w: w.to_f32(), h: h.to_f32(), look: Look.of(o.dark, page), background: o.background }
+    let shot = Shot { doc: move d, glyphs: move g, scene: move scene, cam, w: w.to_f32(), h: h.to_f32(), look: Look.of(o.dark, page), background: o.background }
     let sh = ui.Window.open(shot.w, shot.h, "BloodDraw export", if o.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})
-    if !sh.is_open() { return false }
+    if !sh.is_open() { return .None }
     let _ = load_fonts(mut sh, fonts)
     let view = ui.Scene.open<NoMsg>(256, shot.w, shot.h)
     let text = ui.OutlineText { advance: 8.5 }
-    let ok = false
     // Glyphs can arrive a frame late, so the third frame is the one to keep.
     for i in 0..3u64 {
         view.invalidate()
         let kind = view.step_with(shot, mut sh, text, draw_shot)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present_offscreen(mut view, kind, false) }
     }
-    ok = sh.screenshot(path)
+    .Some(move sh)
+}
+
+/// Renders `doc` to a PNG at `path`. Big drawings are scaled down to fit a GPU texture.
+pub fn export_png(doc: blooddraw.core.Doc, path: str, o: blooddraw.core.ExportOptions, fonts: str, move g: Glyphs) -> bool needs { ui.WindowHost } {
+    match move render(doc, o, fonts, move g) {
+        .Some(sh) => {
+            let ok = sh.screenshot(path)
+            sh.close()
+            ok
+        }
+        .None => false
+    }
+}
+
+/// The pixels of an export, four bytes each (blue, green, red, alpha), with the size.
+pub fn export_pixels(doc: blooddraw.core.Doc, o: blooddraw.core.ExportOptions, fonts: str, move g: Glyphs) -> (Vec<u8>, u64, u64) needs { ui.WindowHost } {
+    match move render(doc, o, fonts, move g) {
+        .Some(sh) => {
+            let size = sh.pixel_size()
+            let w = size.w.to_u64()
+            let h = size.h.to_u64()
+            let px: Vec<u8> = []
+            for _ in 0..w * h * 4 { px.push(0) }
+            let _ = sh.read_pixels(mut px)
+            sh.close()
+            (move px, w, h)
+        }
+        .None => ([], 0, 0)
+    }
+}
+
+/// Milliseconds of processor time for each frame of the bench tour, without the GPU: culling,
+/// layering and building the draw lists. This is the part that this program controls.
+pub fn time_frames(mut a: App, frames: u64) -> Vec<f64> needs { ui.WindowHost } {
+    let out: Vec<f64> = []
+    let sh = ui.Window.open(a.ed.vw.to_f32(), a.ed.vh.to_f32(), "BloodDraw timing", .Light, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return out }
+    let view = ui.Scene.open<Msg>(1024, a.ed.vw.to_f32(), a.ed.vh.to_f32())
+    let text = ui.OutlineText { advance: 8.5 }
+    for i in 0..frames {
+        bench_camera(mut a, i, frames)
+        let t = std.perf.now_ns()
+        a.prepare()
+        view.invalidate()
+        let _ = view.step_with(a, mut sh, text, draw)
+        out.push((std.perf.now_ns() - t).to_f64() / 1000000.0)
+    }
     sh.close()
-    ok
+    out
 }

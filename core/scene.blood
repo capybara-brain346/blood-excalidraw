@@ -26,7 +26,9 @@ pub struct Scene {
     priv tiles: Vec<u32> = []
 }
 
+/// Side of a height-map tile. Small shapes need small tiles, or neighbours count as overlapping.
 priv const TILE_PX: f64 = 32.0
+priv const SMALL_TILE_PX: f64 = 8.0
 /// The window toolkit has 255 bands. Past this the topmost elements share the last layer.
 pub const MAX_LAYERS: u32 = 200
 priv const DOT_PX: f64 = 4.0
@@ -58,15 +60,17 @@ pub fn Scene.prepare(mut s: Scene, mut d: Doc, cam: Camera, vw: f64, vh: f64) {
     s.found.clear()
     s.rebuilt = 0
     let view = cam.view_box(vw, vh)
-    let cols = std.f64.ceil(std.f64.max(vw, 1.0) / TILE_PX).to_u64() + 1
-    let rows = std.f64.ceil(std.f64.max(vh, 1.0) / TILE_PX).to_u64() + 1
+    let side = if cam.zoom < 0.4 { SMALL_TILE_PX } else { TILE_PX }
+    let cols = std.f64.ceil(std.f64.max(vw, 1.0) / side).to_u64() + 1
+    let rows = std.f64.ceil(std.f64.max(vh, 1.0) / side).to_u64() + 1
     s.tiles.clear()
     for _ in 0..cols * rows { s.tiles.push(0) }
     let top: u32 = 0
     for i in 0..d.els.len() {
         let b = d.boxes[i]
         if b.x1 < view.x0 || b.x0 > view.x1 || b.y1 < view.y0 || b.y0 > view.y1 { continue }
-        let size = std.f64.max(b.w(), b.h()) * cam.zoom
+        // Text is unreadable long before its box is small, so its height decides.
+        let size = if d.els[i].kind is .Text { d.els[i].font_size * cam.zoom * 2.0 } else { std.f64.max(b.w(), b.h()) * cam.zoom }
         let detail: Detail = if size < DOT_PX * 2.0 { .Dot } else if size < LIGHT_PX { .Light } else { .Full }
         let low: u32 = 1
         let high: u32 = 1
@@ -81,10 +85,10 @@ pub fn Scene.prepare(mut s: Scene, mut d: Doc, cam: Camera, vw: f64, vh: f64) {
             }
         }
         // Tiles hold `layer * 3 + rank` of the topmost ink so far, plus one.
-        let c0 = tile((b.x0 - cam.x) * cam.zoom, cols)
-        let c1 = tile((b.x1 - cam.x) * cam.zoom, cols)
-        let r0 = tile((b.y0 - cam.y) * cam.zoom, rows)
-        let r1 = tile((b.y1 - cam.y) * cam.zoom, rows)
+        let c0 = tile((b.x0 - cam.x) * cam.zoom, side, cols)
+        let c1 = tile((b.x1 - cam.x) * cam.zoom, side, cols)
+        let r0 = tile((b.y0 - cam.y) * cam.zoom, side, rows)
+        let r1 = tile((b.y1 - cam.y) * cam.zoom, side, rows)
         let under: u32 = 0
         for r in r0..=r1 {
             for c in c0..=c1 { under = std.num.max(under, s.tiles[r * cols + c]) }
@@ -123,4 +127,4 @@ pub fn Scene.prepare(mut s: Scene, mut d: Doc, cam: Camera, vw: f64, vh: f64) {
     s.starts[0] = 0
 }
 
-priv fn tile(px: f64, n: u64) -> u64 { std.num.min(std.f64.clamp(px / TILE_PX, 0.0, 100000.0).to_u64(), n - 1) }
+priv fn tile(px: f64, side: f64, n: u64) -> u64 { std.num.min(std.f64.clamp(px / side, 0.0, 100000.0).to_u64(), n - 1) }

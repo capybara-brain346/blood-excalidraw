@@ -1,0 +1,152 @@
+/// Letters as triangles, for turned text. The window toolkit only turns its own text on Android.
+///
+///     font file --contours--> flat edges --slabs--> triangles, one em high --turn, scale--> GPU
+namespace blooddraw
+
+/// The triangles of one letter: the origin is on the baseline, y points down, one em is 1.0.
+struct Letter { tris: Vec<blooddraw.core.Tri>, sides: Vec<Edge> }
+
+struct Glyphs {
+    files: Vec<std.bytes.Bytes> = []
+    letters: Vec<Letter> = []
+    /// `face * 0x200000 + code point` to a place in `letters`.
+    at: Map<u64, u64> = Map.new()
+}
+
+priv fn face_ix(f: blooddraw.core.Face) -> u64 {
+    match f {
+        .Hand => 0
+        .Normal => 1
+        .Code => 2
+    }
+}
+
+pub fn Glyphs.open(dir: str) -> Glyphs needs { std.sys.Fs } {
+    let g = Glyphs {}
+    for name in ["Excalifont", "Nunito", "ComicShanns"] {
+        // Without the file, turned text in that face stays empty.
+        let bytes = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_into("$dir/$name.ttf", mut bytes) catch { _ => () }
+        g.files.push(move bytes)
+    }
+    g
+}
+
+/// Where the triangles of `cp` are in `letters`.
+fn Glyphs.find(g: Glyphs, f: blooddraw.core.Face, cp: u32) -> Option<u64> {
+    let key = face_ix(f) * 0x200000 + cp.to_u64()
+    let ix = g.at.get(key) catch { _ => return .None }
+    .Some(ix)
+}
+
+/// Cuts every letter that turned text on screen needs and that is not there yet.
+pub fn Glyphs.prepare(mut g: Glyphs, d: blooddraw.core.Doc, s: blooddraw.core.Scene) {
+    for it in s.items {
+        let e = d.els[it.ix.to_u64()]
+        if !(e.kind is .Text) || e.angle == 0.0 { continue }
+        let f = face_ix(blooddraw.core.Face.of(e.font_family))
+        let i: u64 = 0
+        while i < e.text.len() {
+            let (cp, next) = blooddraw.core.char_at(e.text, i)
+            i = next
+            if cp <= 32 { continue }
+            let key = f * 0x200000 + cp.to_u64()
+            if g.at.contains(key) { continue }
+            g.at.insert(key, g.letters.len())
+            g.letters.push(g.cut(f, cp))
+        }
+    }
+}
+
+priv fn Glyphs.cut(g: Glyphs, f: u64, cp: u32) -> Letter {
+    let sink = Edges {}
+    if f < g.files.len() && g.files[f].len() > 0 { let _ = trace(g.files[f].view_of(), cp, mut sink) }
+    let tris = slabs(sink.list)
+    Letter { tris: move tris, sides: move sink.list }
+}
+
+priv fn trace(file: [u8], cp: u32, mut out: Edges) -> bool {
+    let face = text.font.Face.from_bytes(file) catch { _ => return false }
+    out.em = face.metrics().units_per_em.to_f64()
+    let id = face.glyph_id(cp) ?? text.font.GlyphId.NOTDEF
+    let scratch = text.font.Scratch.new()
+    face.outline_into(id, mut scratch, mut out) catch { _ => return false }
+    true
+}
+
+/// A straight piece of an outline, from top to bottom. `way` is 1 when the font drew it down.
+@derive(Copy)
+struct Edge { x0: f64, y0: f64, x1: f64, y1: f64, way: i64 }
+
+struct Edges { list: Vec<Edge> = [], em: f64 = 1000.0, sx: f64 = 0.0, sy: f64 = 0.0, x: f64 = 0.0, y: f64 = 0.0 }
+
+priv fn Edges.go(mut s: Edges, x: f64, y: f64) {
+    if s.y < y { s.list.push(Edge { x0: s.x, y0: s.y, x1: x, y1: y, way: 1 }) }
+    if s.y > y { s.list.push(Edge { x0: x, y0: y, x1: s.x, y1: s.y, way: -1 }) }
+    s.x = x
+    s.y = y
+}
+
+impl text.font.OutlineSink for Edges {
+    fn move_to(mut s: Edges, x: f32, y: f32) {
+        s.x = x.to_f64() / s.em
+        s.y = -y.to_f64() / s.em
+        s.sx = s.x
+        s.sy = s.y
+    }
+    fn line_to(mut s: Edges, x: f32, y: f32) { s.go(x.to_f64() / s.em, -y.to_f64() / s.em) }
+    fn quad_to(mut s: Edges, cx: f32, cy: f32, x: f32, y: f32) {
+        let (ax, ay) = (s.x, s.y)
+        let (bx, by) = (cx.to_f64() / s.em, -cy.to_f64() / s.em)
+        let (dx, dy) = (x.to_f64() / s.em, -y.to_f64() / s.em)
+        for i in 1..=4u64 {
+            let t = i.to_f64() / 4.0
+            let u = 1.0 - t
+            s.go(u * u * ax + 2.0 * u * t * bx + t * t * dx, u * u * ay + 2.0 * u * t * by + t * t * dy)
+        }
+    }
+    // TrueType outlines have none of these.
+    fn cubic_to(mut s: Edges, _c1x: f32, _c1y: f32, _c2x: f32, _c2y: f32, x: f32, y: f32) { s.go(x.to_f64() / s.em, -y.to_f64() / s.em) }
+    fn close(mut s: Edges) { s.go(s.sx, s.sy) }
+}
+
+priv fn Edge.x_at(e: Edge, y: f64) -> f64 { e.x0 + (e.x1 - e.x0) * (y - e.y0) / (e.y1 - e.y0) }
+
+/// Fills the outline: cuts it into slabs at every corner's height, where the sides are straight,
+/// and fills between the sides that the nonzero rule puts ink between. Holes need no special case.
+priv fn slabs(edges: Vec<Edge>) -> Vec<blooddraw.core.Tri> {
+    let ys: Vec<f64> = []
+    for e in edges {
+        ys.push(e.y0)
+        ys.push(e.y1)
+    }
+    ys.sort_by({ a, b => blooddraw.core.f64_cmp(a, b) })
+    let out: Vec<blooddraw.core.Tri> = []
+    for i in 1..std.num.max(ys.len(), 1) {
+        let top = ys[i - 1]
+        let low = ys[i]
+        if low - top < 0.00001 { continue }
+        let mid = (top + low) / 2.0
+        let sides: Vec<Edge> = []
+        for e in edges {
+            if e.y0 < mid && e.y1 > mid { sides.push(e) }
+        }
+        sides.sort_by({ a, b => blooddraw.core.f64_cmp(a.x_at(mid), b.x_at(mid)) })
+        let wind: i64 = 0
+        let from: u64 = 0
+        for k in 0..sides.len() {
+            if wind == 0 { from = k }
+            wind += sides[k].way
+            if wind != 0 { continue }
+            let l = sides[from]
+            let r = sides[k]
+            let a = blooddraw.core.Pt.new(l.x_at(top), top)
+            let b = blooddraw.core.Pt.new(r.x_at(top), top)
+            let c = blooddraw.core.Pt.new(r.x_at(low), low)
+            let d = blooddraw.core.Pt.new(l.x_at(low), low)
+            out.push(blooddraw.core.Tri { a, b, c })
+            out.push(blooddraw.core.Tri { a, b: c, c: d })
+        }
+    }
+    out
+}

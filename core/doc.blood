@@ -300,7 +300,12 @@ priv fn apply(mut d: Doc, step: Vec<Edit>, back: bool) {
         match ed {
             .Insert { at, el } => if back { drop_at(mut d.els, at) } else { put_at(mut d.els, at, shown(el)) }
             .Remove { at, els } => if back { splice_in(mut d.els, at, els) } else { let _ = splice_out(mut d.els, at) }
-            .Replace { at, before, after } => d.els[at] = if back { shown(before) } else { shown(after) }
+            .Replace { at, before, after } => {
+                // An arrow that only followed a shape was not picked, and stays that way.
+                let held = before.picked || after.picked
+                d.els[at] = if back { before.clone() } else { after.clone() }
+                d.els[at].picked = held
+            }
             .Reorder { order } => if back { permute(mut d.els, inverse(order)) } else { permute(mut d.els, order) }
         }
     }
