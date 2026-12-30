@@ -1,0 +1,457 @@
+/// The floating controls: tools on top, style on the left, file and view buttons in the corners.
+namespace blooddraw
+
+@derive(Copy)
+struct Skin { button: ui.StyleId, on: ui.StyleId, panel: ui.StyleId, small: ui.StyleId, muted: ui.StyleId }
+
+priv fn skin(mut v: ui.View<Msg>, k: Look) -> Skin {
+    let quick = ui.Font { size_pt: 12.0 }
+    Skin {
+        button: v.style(ui.Style { radius: 7.0, bg: .Some(k.panel), hover_bg: .Some(k.hover), pressed_bg: .Some(k.active), color: .Some(k.text), font: quick })
+        on: v.style(ui.Style { radius: 7.0, bg: .Some(k.active), color: .Some(k.text), font: quick })
+        panel: v.style(ui.Style {
+            radius: 10.0, bg: .Some(k.panel), border_w: 1.0, border: .Some(k.panel_edge), overlay: true, pad: ui.Insets.all(4.0)
+            shadow_blur: 14.0, shadow_dy: 2.0, shadow_alpha: if k.dark { 0.35 } else { 0.10 }
+        })
+        small: v.style(ui.Style { color: .Some(k.text), font: ui.Font { size_pt: 12.0 } })
+        muted: v.style(ui.Style { color: .Some(k.muted), font: ui.Font { size_pt: 11.0 } })
+    }
+}
+
+/// A pictogram on a 20 by 20 field, drawn with the same strokes as the canvas.
+@derive(Copy, Eq)
+enum Icon {
+    Select, Hand, Rect, Diamond, Ellipse, Arrow, Line, Pencil, Text, Lock, Undo, Redo, Sun, Moon
+    FillHachure, FillCross, FillSolid, Width { w: f32 }, Solid, Dashed, Dotted, Rough { r: u8 }, Sharp, Round
+    ArrowSharp, ArrowRound, ArrowElbow, HeadNone, HeadArrow, HeadTriangle, HeadBar, HeadDot
+    AlignLeft, AlignCenter, AlignRight, ToFront, ToBack, Up, Down, Copy, Trash
+}
+
+/// A line through `p`: x, y, x, y and so on.
+priv fn strip(mut k: Ink, mut v: ui.View<Msg>, ink: ui.Color, w: f32, p: [f32]) {
+    let i: u64 = 2
+    while i + 1 < p.len {
+        k.line(mut v, p[i - 2], p[i - 1], p[i], p[i + 1], w, ink)
+        i += 2
+    }
+}
+
+priv fn arc(mut k: Ink, mut v: ui.View<Msg>, ink: ui.Color, w: f32, cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32) {
+    let n: u64 = 14
+    let px = cx + rx * std.f32.cos(from)
+    let py = cy + ry * std.f32.sin(from)
+    for i in 1..=n {
+        let t = from + (to - from) * i.to_f32() / n.to_f32()
+        let x = cx + rx * std.f32.cos(t)
+        let y = cy + ry * std.f32.sin(t)
+        k.line(mut v, px, py, x, y, w, ink)
+        px = x
+        py = y
+    }
+}
+
+priv fn icon(mut v: ui.View<Msg>, i: Icon, ink: ui.Color) {
+    let k = Ink.open(mut v, "icon", 20.0, 20.0)
+    let w: f32 = 1.4
+    let tau: f32 = 6.2831855
+    match i {
+        .Select => strip(mut k, mut v, ink, w, [5.0, 3.0, 5.0, 15.5, 8.5, 12.3, 11.0, 17.2, 13.2, 16.1, 10.8, 11.4, 15.4, 11.0, 5.0, 3.0])
+        .Hand => {
+            strip(mut k, mut v, ink, w, [6.5, 11.0, 6.5, 5.5])
+            strip(mut k, mut v, ink, w, [9.0, 10.0, 9.0, 3.5])
+            strip(mut k, mut v, ink, w, [11.5, 10.0, 11.5, 4.0])
+            strip(mut k, mut v, ink, w, [14.0, 11.0, 14.0, 6.0])
+            strip(mut k, mut v, ink, w, [14.0, 11.0, 14.0, 13.5, 12.0, 17.0, 8.0, 17.0, 5.5, 14.0, 3.5, 11.0])
+        }
+        .Rect => strip(mut k, mut v, ink, w, [3.5, 5.0, 16.5, 5.0, 16.5, 15.0, 3.5, 15.0, 3.5, 5.0])
+        .Diamond => strip(mut k, mut v, ink, w, [10.0, 2.5, 17.5, 10.0, 10.0, 17.5, 2.5, 10.0, 10.0, 2.5])
+        .Ellipse => arc(mut k, mut v, ink, w, 10.0, 10.0, 7.3, 6.0, 0.0, tau)
+        .Arrow => {
+            strip(mut k, mut v, ink, w, [3.0, 10.0, 17.0, 10.0])
+            strip(mut k, mut v, ink, w, [12.5, 5.5, 17.0, 10.0, 12.5, 14.5])
+        }
+        .Line => strip(mut k, mut v, ink, w, [3.5, 14.5, 16.5, 5.5])
+        .Pencil => {
+            strip(mut k, mut v, ink, w, [3.5, 16.5, 4.3, 12.8, 13.3, 3.8, 16.2, 6.7, 7.2, 15.7, 3.5, 16.5])
+            strip(mut k, mut v, ink, w, [11.3, 5.8, 14.2, 8.7])
+        }
+        .Text => {
+            strip(mut k, mut v, ink, w, [4.5, 16.0, 10.0, 4.0, 15.5, 16.0])
+            strip(mut k, mut v, ink, w, [6.6, 11.6, 13.4, 11.6])
+        }
+        .Lock => {
+            strip(mut k, mut v, ink, w, [5.0, 9.5, 15.0, 9.5, 15.0, 16.5, 5.0, 16.5, 5.0, 9.5])
+            arc(mut k, mut v, ink, w, 10.0, 9.0, 3.2, 5.0, -3.1416, 0.0)
+        }
+        .Undo => {
+            strip(mut k, mut v, ink, w, [7.0, 4.5, 3.5, 8.0, 7.0, 11.5])
+            strip(mut k, mut v, ink, w, [3.5, 8.0, 11.5, 8.0])
+            arc(mut k, mut v, ink, w, 11.5, 11.8, 4.2, 3.8, -1.5708, 1.5708)
+            strip(mut k, mut v, ink, w, [11.5, 15.6, 8.0, 15.6])
+        }
+        .Redo => {
+            strip(mut k, mut v, ink, w, [13.0, 4.5, 16.5, 8.0, 13.0, 11.5])
+            strip(mut k, mut v, ink, w, [16.5, 8.0, 8.5, 8.0])
+            arc(mut k, mut v, ink, w, 8.5, 11.8, 4.2, 3.8, -1.5708, -4.7124)
+            strip(mut k, mut v, ink, w, [8.5, 15.6, 12.0, 15.6])
+        }
+        .Sun => {
+            arc(mut k, mut v, ink, w, 10.0, 10.0, 3.2, 3.2, 0.0, tau)
+            for j in 0..8u64 {
+                let t = j.to_f32() * tau / 8.0
+                k.line(mut v, 10.0 + 5.4 * std.f32.cos(t), 10.0 + 5.4 * std.f32.sin(t), 10.0 + 7.4 * std.f32.cos(t), 10.0 + 7.4 * std.f32.sin(t), w, ink)
+            }
+        }
+        .Moon => {
+            arc(mut k, mut v, ink, w, 9.6, 10.4, 6.4, 6.4, 0.1, 4.6)
+            arc(mut k, mut v, ink, w, 13.0, 7.0, 5.2, 5.2, 0.75, 3.95)
+        }
+        .FillHachure | .FillCross | .FillSolid => {
+            if i is .FillSolid {
+                for j in 0..5u64 { k.line(mut v, 5.0, 5.0 + j.to_f32() * 2.5, 15.0, 5.0 + j.to_f32() * 2.5, 3.0, ink) }
+            } else {
+                strip(mut k, mut v, ink, 1.0, [3.5, 9.5, 9.5, 3.5])
+                strip(mut k, mut v, ink, 1.0, [3.5, 16.0, 16.0, 3.5])
+                strip(mut k, mut v, ink, 1.0, [10.5, 16.5, 16.5, 10.5])
+            }
+            if i is .FillCross {
+                strip(mut k, mut v, ink, 1.0, [10.5, 3.5, 16.5, 9.5])
+                strip(mut k, mut v, ink, 1.0, [4.0, 3.5, 16.5, 16.0])
+                strip(mut k, mut v, ink, 1.0, [3.5, 10.5, 9.5, 16.5])
+            }
+            strip(mut k, mut v, ink, 1.2, [3.0, 3.0, 17.0, 3.0, 17.0, 17.0, 3.0, 17.0, 3.0, 3.0])
+        }
+        .Width { w: thick } => k.line(mut v, 4.0, 10.0, 16.0, 10.0, thick, ink)
+        .Solid => strip(mut k, mut v, ink, 1.8, [3.0, 10.0, 17.0, 10.0])
+        .Dashed => for x in [3.0f32, 8.5, 14.0] { k.line(mut v, x, 10.0, x + 2.8, 10.0, 1.8, ink) }
+        .Dotted => for x in [3.0f32, 6.5, 10.0, 13.5, 17.0] { k.line(mut v, x, 10.0, x + 0.01, 10.0, 2.0, ink) }
+        .Rough { r } => {
+            if r == 0 { strip(mut k, mut v, ink, w, [3.0, 13.0, 7.0, 8.0, 11.0, 8.0, 17.0, 12.0]) }
+            if r == 1 {
+                strip(mut k, mut v, ink, w, [3.0, 13.0, 7.5, 6.5, 10.0, 12.0, 13.0, 7.5, 17.0, 12.5])
+                strip(mut k, mut v, ink, 0.9, [3.5, 14.0, 8.0, 7.5, 10.5, 13.0, 13.2, 9.0, 16.5, 13.8])
+            }
+            if r == 2 {
+                strip(mut k, mut v, ink, w, [2.5, 13.5, 5.5, 5.0, 8.0, 15.0, 11.0, 4.5, 13.5, 15.5, 17.5, 6.5])
+                strip(mut k, mut v, ink, 0.9, [3.0, 15.0, 6.5, 6.0, 8.5, 13.0, 12.0, 6.5, 13.0, 13.5, 16.5, 5.0])
+            }
+        }
+        .Sharp => strip(mut k, mut v, ink, w, [4.0, 16.0, 4.0, 4.0, 16.0, 4.0])
+        .Round => {
+            strip(mut k, mut v, ink, w, [4.0, 16.0, 4.0, 11.0])
+            arc(mut k, mut v, ink, w, 11.0, 11.0, 7.0, 7.0, 3.1416, 4.7124)
+            strip(mut k, mut v, ink, w, [11.0, 4.0, 16.0, 4.0])
+        }
+        .ArrowSharp => {
+            strip(mut k, mut v, ink, w, [3.5, 16.0, 8.0, 8.0, 16.0, 5.0])
+            strip(mut k, mut v, ink, w, [12.0, 3.6, 16.0, 5.0, 13.6, 8.6])
+        }
+        .ArrowRound => {
+            arc(mut k, mut v, ink, w, 16.0, 16.5, 12.0, 11.0, 3.1416, 4.7124)
+            strip(mut k, mut v, ink, w, [12.8, 2.8, 16.0, 5.5, 12.8, 8.4])
+        }
+        .ArrowElbow => {
+            strip(mut k, mut v, ink, w, [3.0, 15.5, 9.5, 15.5, 9.5, 5.5, 16.5, 5.5])
+            strip(mut k, mut v, ink, w, [13.5, 2.5, 16.5, 5.5, 13.5, 8.5])
+        }
+        .HeadNone => strip(mut k, mut v, ink, w, [3.5, 10.0, 16.5, 10.0])
+        .HeadArrow => {
+            strip(mut k, mut v, ink, w, [3.5, 10.0, 16.5, 10.0])
+            strip(mut k, mut v, ink, w, [12.0, 5.8, 16.5, 10.0, 12.0, 14.2])
+        }
+        .HeadTriangle => {
+            strip(mut k, mut v, ink, w, [3.5, 10.0, 10.0, 10.0])
+            k.tri(mut v, (10.0, 5.5), (17.0, 10.0), (10.0, 14.5), ink)
+        }
+        .HeadBar => {
+            strip(mut k, mut v, ink, w, [3.5, 10.0, 16.0, 10.0])
+            strip(mut k, mut v, ink, w, [16.0, 5.5, 16.0, 14.5])
+        }
+        .HeadDot => {
+            strip(mut k, mut v, ink, w, [3.5, 10.0, 12.0, 10.0])
+            k.line(mut v, 13.8, 10.0, 13.81, 10.0, 6.4, ink)
+        }
+        .AlignLeft | .AlignCenter | .AlignRight => {
+            for j in 0..4u64 {
+                let long: f32 = if j % 2 == 0 { 13.0 } else { 8.0 }
+                let x: f32 = if i is .AlignLeft { 3.5 } else if i is .AlignRight { 16.5 - long } else { 10.0 - long / 2.0 }
+                k.line(mut v, x, 4.5 + j.to_f32() * 3.7, x + long, 4.5 + j.to_f32() * 3.7, w, ink)
+            }
+        }
+        .ToFront => {
+            strip(mut k, mut v, ink, w, [3.5, 3.5, 16.5, 3.5])
+            strip(mut k, mut v, ink, w, [10.0, 17.0, 10.0, 7.0])
+            strip(mut k, mut v, ink, w, [6.0, 11.0, 10.0, 7.0, 14.0, 11.0])
+        }
+        .ToBack => {
+            strip(mut k, mut v, ink, w, [3.5, 16.5, 16.5, 16.5])
+            strip(mut k, mut v, ink, w, [10.0, 3.0, 10.0, 13.0])
+            strip(mut k, mut v, ink, w, [6.0, 9.0, 10.0, 13.0, 14.0, 9.0])
+        }
+        .Up => {
+            strip(mut k, mut v, ink, w, [10.0, 16.0, 10.0, 4.0])
+            strip(mut k, mut v, ink, w, [5.5, 8.5, 10.0, 4.0, 14.5, 8.5])
+        }
+        .Down => {
+            strip(mut k, mut v, ink, w, [10.0, 4.0, 10.0, 16.0])
+            strip(mut k, mut v, ink, w, [5.5, 11.5, 10.0, 16.0, 14.5, 11.5])
+        }
+        .Copy => {
+            strip(mut k, mut v, ink, w, [7.0, 7.0, 16.5, 7.0, 16.5, 16.5, 7.0, 16.5, 7.0, 7.0])
+            strip(mut k, mut v, ink, w, [4.5, 13.0, 3.5, 13.0, 3.5, 3.5, 13.0, 3.5, 13.0, 4.5])
+        }
+        .Trash => {
+            strip(mut k, mut v, ink, w, [3.5, 5.5, 16.5, 5.5])
+            strip(mut k, mut v, ink, w, [5.0, 5.5, 5.8, 16.5, 14.2, 16.5, 15.0, 5.5])
+            strip(mut k, mut v, ink, w, [7.8, 5.5, 7.8, 3.5, 12.2, 3.5, 12.2, 5.5])
+        }
+    }
+    k.close(mut v)
+}
+
+/// A square button with a pictogram, and a small key hint for the tools.
+priv fn icon_button(mut v: ui.View<Msg>, key: str, i: Icon, on: bool, s: Skin, k: Look, size: f32, hint: str, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: if on { s.on } else { s.button } }) { mut v =>
+        if hint != "" { let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect.new(size - 13.0, size - 13.0, 10.0, 11.0), color: k.muted, font: ui.Font { size_pt: 8.5, align: .Right } }) }
+        v.stack("pad", ui.Box { pad: ui.Insets.all((size - 20.0) / 2.0) }) { mut v => icon(mut v, i, k.text) }
+    }
+    v.on_click(move msg)
+}
+
+priv fn word_button(mut v: ui.View<Msg>, key: str, text: str, w: f32, s: Skin, move msg: Msg) {
+    v.button_box(key, text, .Fixed { pt: w }, .Fixed { pt: 30.0 }, s.button, move msg)
+}
+
+pub fn paint_hud(mut v: ui.View<Msg>, a: App) {
+    let k = a.look
+    let s = skin(mut v, k)
+    let w = a.ed.vw.to_f32()
+    let h = a.ed.vh.to_f32()
+    place(mut v, "at-tools", (w - 446.0) / 2.0, 12.0) { mut v => tools(mut v, a, s) }
+    place(mut v, "at-file", 12.0, 12.0) { mut v => file_bar(mut v, a, s) }
+    place(mut v, "at-zoom", 12.0, h - 52.0) { mut v => zoom_bar(mut v, a, s) }
+    if wants_style(a) { place(mut v, "at-style", 12.0, 66.0) { mut v => style_panel(mut v, a, s) } }
+    if a.perf.shown { place(mut v, "at-perf", w - 222.0, 12.0) { mut v => perf_panel(mut v, a, s) } }
+    if a.note != "" {
+        place(mut v, "at-note", w / 2.0 - 180.0, h - 52.0) { mut v =>
+            v.row("note", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: s.panel }) { mut v => v.text("t", a.note, s.small) }
+        }
+    }
+}
+
+/// Puts the block at `x, y` in the window. Only the block itself takes clicks.
+@inline
+priv fn place(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    let at = v.style(ui.Style { pad: ui.Insets { left: std.f32.max(x, 0.0), top: std.f32.max(y, 0.0) }, overlay: true, blocks_input: false })
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, style: at }) { mut v => body(mut v) }
+}
+
+priv fn tools(mut v: ui.View<Msg>, a: App, s: Skin) {
+    let k = a.look
+    let list = [
+        (blooddraw.core.Tool.Hand, Icon.Hand, "H"), (blooddraw.core.Tool.Select, Icon.Select, "1"), (blooddraw.core.Tool.Rect, Icon.Rect, "2"),
+        (blooddraw.core.Tool.Diamond, Icon.Diamond, "3"), (blooddraw.core.Tool.Ellipse, Icon.Ellipse, "4"), (blooddraw.core.Tool.Arrow, Icon.Arrow, "5"),
+        (blooddraw.core.Tool.Line, Icon.Line, "6"), (blooddraw.core.Tool.Pencil, Icon.Pencil, "7"), (blooddraw.core.Tool.Text, Icon.Text, "8"),
+    ]
+    v.row("tools", ui.Box { w: .Hug, gap: 4.0, style: s.panel }) { mut v =>
+        icon_button(mut v, "lock", .Lock, a.ed.locked, s, k, 38.0, "Q", .ToolLock)
+        for (tool, pic, hint) in list { icon_button(mut v, "tool-$hint", pic, a.ed.tool == tool, s, k, 38.0, hint, .Tool { tool }) }
+    }
+}
+
+priv fn file_bar(mut v: ui.View<Msg>, a: App, s: Skin) {
+    let k = a.look
+    v.row("file", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: s.panel }) { mut v =>
+        word_button(mut v, "open", "Open", 58.0, s, .Ask { wish: .Open })
+        word_button(mut v, "save", if a.dirty() { "Save *" } else { "Save" }, 62.0, s, .Ask { wish: .Save })
+        word_button(mut v, "svg", "SVG", 52.0, s, .Ask { wish: .ExportSvg })
+        word_button(mut v, "png", "PNG", 52.0, s, .Ask { wish: .ExportPng })
+        icon_button(mut v, "theme", if a.dark { .Sun } else { .Moon }, false, s, k, 30.0, "", .Theme)
+    }
+}
+
+priv fn zoom_bar(mut v: ui.View<Msg>, a: App, s: Skin) {
+    let k = a.look
+    let percent = std.f64.round(a.ed.cam.zoom * 100.0).to_i64()
+    v.row("zoom", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: s.panel }) { mut v =>
+        word_button(mut v, "out", "-", 30.0, s, .Do { what: .ZoomOut })
+        word_button(mut v, "level", "$percent%", 62.0, s, .Do { what: .ZoomReset })
+        word_button(mut v, "in", "+", 30.0, s, .Do { what: .ZoomIn })
+        word_button(mut v, "fit", "Fit", 46.0, s, .Do { what: .ZoomFit })
+        icon_button(mut v, "undo", .Undo, false, s, k, 30.0, "", .Do { what: .Undo })
+        icon_button(mut v, "redo", .Redo, false, s, k, 30.0, "", .Do { what: .Redo })
+    }
+}
+
+priv fn wants_style(a: App) -> bool {
+    if a.ed.mode is .Editing { .. } { return true }
+    if !(a.ed.tool is .Select | .Hand) { return true }
+    a.ed.doc.els.any { e => e.picked }
+}
+
+priv fn swatches(mut v: ui.View<Msg>, key: str, colors: [u32], clear: bool, now: blooddraw.core.Color, a: App, back: bool) {
+    let k = a.look
+    v.row(key, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+        if clear { swatch(mut v, 99, blooddraw.core.Color.clear(), now.is_clear(), k, back) }
+        for i in 0..colors.len {
+            let c = blooddraw.core.Color.rgb(colors[i])
+            swatch(mut v, i, c, c == now, k, back)
+        }
+    }
+}
+
+priv fn swatch(mut v: ui.View<Msg>, i: u64, c: blooddraw.core.Color, on: bool, k: Look, back: bool) {
+    let shown = if c.is_clear() { k.panel } else { to_ui(if k.dark { c.dark() } else { c }, 1.0) }
+    let look = v.style(ui.Style { radius: 6.0, bg: .Some(shown), border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { k.accent } else { k.panel_edge }) })
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: 25.0 }, h: .Fixed { pt: 25.0 }, style: look }) { mut v =>
+        if c.is_clear() {
+            let ink = Ink.open(mut v, "none", 25.0, 25.0)
+            ink.line(mut v, 6.0, 19.0, 19.0, 6.0, 1.4, ui.Color.srgb(224u8, 49u8, 49u8, 1.0))
+            ink.close(mut v)
+        }
+    }
+    v.on_click(.Style { edit: if back { .Background(c) } else { .Stroke(c) } })
+}
+
+/// A titled row of choices.
+priv fn choices(mut v: ui.View<Msg>, title: str, list: [(Icon, bool, blooddraw.core.StyleEdit)], s: Skin, k: Look) {
+    v.text("t-$title", title, s.muted)
+    v.row("r-$title", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+        for i in 0..list.len { icon_button(mut v, "c$i", list[i].0, list[i].1, s, k, 30.0, "", .Style { edit: list[i].2 }) }
+    }
+}
+
+/// Which parts of the panel matter: shape, line, arrow, text.
+priv fn kinds(a: App) -> (bool, bool, bool, bool) {
+    let shape = a.ed.tool is .Rect | .Diamond | .Ellipse
+    let line = a.ed.tool is .Line | .Pencil
+    let arrow = a.ed.tool is .Arrow
+    let text = a.ed.tool is .Text || a.ed.is_editing()
+    if a.ed.tool is .Select {
+        for i in 0..a.ed.doc.els.len() {
+            if !a.ed.doc.els[i].picked { continue }
+            let kind = a.ed.doc.els[i].kind
+            if kind.is_box() { shape = true }
+            if kind is .Line | .Freedraw { line = true }
+            if kind is .Arrow { arrow = true }
+            if kind is .Text { text = true }
+        }
+        // A label has text settings of its own.
+        if (shape || arrow) && a.ed.single() is .Some(i) && blooddraw.core.label_of(a.ed.doc, i) is .Some(_) { text = true }
+    }
+    (shape, line, arrow, text)
+}
+
+priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
+    let k = a.look
+    let now = a.ed.shown_style()
+    let (shape, line, arrow, text) = kinds(a)
+    let ink = shape || line || arrow
+    v.col("style", ui.Box { w: .Fixed { pt: 198.0 }, h: .Hug, gap: 5.0, pad: ui.Insets.all(12.0), style: s.panel }) { mut v =>
+        v.text("t-stroke", "Stroke", s.muted)
+        swatches(mut v, "stroke", [0x1e1e1eu32, 0xe03131, 0x2f9e44, 0x1971c2, 0xf08c00], false, now.stroke, a, false)
+        if shape || line {
+            v.text("t-back", "Background", s.muted)
+            swatches(mut v, "back", [0xffc9c9u32, 0xb2f2bb, 0xa5d8ff, 0xffec99], true, now.bg, a, true)
+            if !now.bg.is_clear() {
+                choices(mut v, "Fill", [
+                    (Icon.FillHachure, now.fill is .Hachure, blooddraw.core.StyleEdit.Fill(.Hachure)), (Icon.FillCross, now.fill is .CrossHatch, .Fill(.CrossHatch)),
+                    (Icon.FillSolid, now.fill is .Solid, .Fill(.Solid)),
+                ], s, k)
+            }
+        }
+        if ink {
+            choices(mut v, "Stroke width", [
+                (Icon.Width { w: 1.5 }, now.stroke_width == 1.0, blooddraw.core.StyleEdit.Width(1.0)), (Icon.Width { w: 3.0 }, now.stroke_width == 2.0, .Width(2.0)),
+                (Icon.Width { w: 5.0 }, now.stroke_width == 4.0, .Width(4.0)),
+            ], s, k)
+        }
+        if shape || arrow || a.ed.tool is .Line {
+            choices(mut v, "Stroke style", [
+                (Icon.Solid, now.stroke_style is .Solid, blooddraw.core.StyleEdit.Line(.Solid)), (Icon.Dashed, now.stroke_style is .Dashed, .Line(.Dashed)),
+                (Icon.Dotted, now.stroke_style is .Dotted, .Line(.Dotted)),
+            ], s, k)
+            choices(mut v, "Sloppiness", [
+                (Icon.Rough { r: 0 }, now.roughness == 0.0, blooddraw.core.StyleEdit.Rough(0.0)), (Icon.Rough { r: 1 }, now.roughness == 1.0, .Rough(1.0)),
+                (Icon.Rough { r: 2 }, now.roughness == 2.0, .Rough(2.0)),
+            ], s, k)
+        }
+        if shape && !(a.ed.tool is .Ellipse) || a.ed.tool is .Line {
+            choices(mut v, "Edges", [(Icon.Sharp, !now.rounded, blooddraw.core.StyleEdit.Rounded(false)), (Icon.Round, now.rounded, .Rounded(true))], s, k)
+        }
+        if arrow {
+            choices(mut v, "Arrow type", [
+                (Icon.ArrowSharp, now.arrow is .Sharp, blooddraw.core.StyleEdit.Arrow(.Sharp)), (Icon.ArrowRound, now.arrow is .Round, .Arrow(.Round)),
+                (Icon.ArrowElbow, now.arrow is .Elbow, .Arrow(.Elbow)),
+            ], s, k)
+            choices(mut v, "Arrowhead", [
+                (Icon.HeadNone, now.end_head is .None, blooddraw.core.StyleEdit.EndHead(.None)), (Icon.HeadArrow, now.end_head is .Arrow, .EndHead(.Arrow)),
+                (Icon.HeadTriangle, now.end_head is .Triangle, .EndHead(.Triangle)), (Icon.HeadBar, now.end_head is .Bar, .EndHead(.Bar)),
+                (Icon.HeadDot, now.end_head is .Circle, .EndHead(.Circle)),
+            ], s, k)
+        }
+        if text {
+            v.text("t-size", "Font size", s.muted)
+            v.row("size", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                for (name, pt) in [("S", 16.0f64), ("M", 20.0), ("L", 28.0), ("XL", 36.0)] {
+                    v.button_box(name, name, .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, if now.font_size == pt { s.on } else { s.button }, .Style { edit: .FontSize(pt) })
+                }
+            }
+            v.text("t-font", "Font", s.muted)
+            v.row("font", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                for (name, id) in [("Hand", 5u64), ("Normal", 6), ("Code", 8)] {
+                    let on = blooddraw.core.Face.of(now.font_family) == blooddraw.core.Face.of(id)
+                    v.button_box(name, name, .Fixed { pt: 52.0 }, .Fixed { pt: 30.0 }, if on { s.on } else { s.button }, .Style { edit: .Font(id) })
+                }
+            }
+            choices(mut v, "Text align", [
+                (Icon.AlignLeft, now.align is .Left, blooddraw.core.StyleEdit.TextAlign(.Left)), (Icon.AlignCenter, now.align is .Center, .TextAlign(.Center)),
+                (Icon.AlignRight, now.align is .Right, .TextAlign(.Right)),
+            ], s, k)
+        }
+        v.text("t-opacity", "Opacity", s.muted)
+        v.row("opacity", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+            for o in [20.0f64, 40.0, 60.0, 80.0, 100.0] {
+                let name = "${o.to_u64()}"
+                v.button_box(name, name, .Fixed { pt: 30.0 }, .Fixed { pt: 26.0 }, if now.opacity == o { s.on } else { s.button }, .Style { edit: .Opacity(o) })
+            }
+        }
+        if a.ed.tool is .Select && !a.ed.is_editing() {
+            v.text("t-layers", "Layers and actions", s.muted)
+            v.row("layers", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                icon_button(mut v, "back", .ToBack, false, s, k, 28.0, "", .Do { what: .Back })
+                icon_button(mut v, "down", .Down, false, s, k, 28.0, "", .Do { what: .Backward })
+                icon_button(mut v, "up", .Up, false, s, k, 28.0, "", .Do { what: .Forward })
+                icon_button(mut v, "front", .ToFront, false, s, k, 28.0, "", .Do { what: .Front })
+                icon_button(mut v, "copy", .Copy, false, s, k, 28.0, "", .Do { what: .Duplicate })
+                icon_button(mut v, "trash", .Trash, false, s, k, 28.0, "", .Do { what: .Delete })
+            }
+        }
+    }
+}
+
+/// `v` with `places` decimals.
+pub fn fixed(v: f64, places: u64) -> str {
+    let k: i64 = 1
+    for _ in 0..places { k *= 10 }
+    let n = std.f64.round(v.abs() * k.to_f64()).to_i64()
+    let s = if v < 0.0 && n > 0 { "-" } else { "" }
+    s.push("${n / k}")
+    if places == 0 { return s }
+    s.push(".")
+    let rest = "${n % k}"
+    for _ in rest.len()..places { s.push("0") }
+    s.push(rest)
+    s
+}
+
+priv fn perf_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
+    let p = a.perf
+    v.col("perf", ui.Box { w: .Fixed { pt: 210.0 }, h: .Hug, gap: 3.0, pad: ui.Insets.all(10.0), style: s.panel }) { mut v =>
+        v.text("fps", "${fixed(p.fps, 0)} fps", s.small)
+        v.text("frame", "frame p50 ${fixed(p.p50, 2)} ms, p99 ${fixed(p.p99, 2)} ms", s.small)
+        v.text("prep", "cull and layer ${fixed(p.prepare_ms, 2)} ms", s.small)
+        v.text("count", "${a.scene.items.len()} of ${a.ed.doc.els.len()} drawn, ${a.scene.layers()} layers", s.small)
+        v.text("rss", "memory ${fixed(p.rss_mb, 0)} MB", s.small)
+    }
+}

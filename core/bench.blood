@@ -1,0 +1,56 @@
+/// Made-up drawings of any size, for the benchmark and the tests.
+namespace blooddraw.core
+
+/// `n` elements on a square grid, in the mix a real diagram has.
+pub fn sample_doc(n: u64, seed: u32) -> Doc {
+    let r = Rng.new(seed)
+    let d = Doc.new(seed)
+    let inks = [0x1e1e1eu32, 0xe03131, 0x2f9e44, 0x1971c2, 0xf08c00]
+    let papers = [0xffc9c9u32, 0xb2f2bb, 0xa5d8ff, 0xffec99]
+    let across = std.f64.max(std.f64.ceil(std.f64.sqrt(n.to_f64())), 1.0).to_u64()
+    let els: Vec<Element> = Vec.with_capacity(n)
+    for i in 0..n {
+        let kind = match (r.next() * 10.0).to_u64() {
+            0 | 1 | 2 => Kind.Rect
+            3 => Kind.Diamond
+            4 | 5 => Kind.Ellipse
+            6 | 7 => Kind.Arrow
+            8 => Kind.Text
+            _ => Kind.Freedraw
+        }
+        let e = Element { id: d.new_id(), kind, seed: d.random_u32(), stroke: Color.rgb(inks[(r.next() * 5.0).to_u64() % 5]) }
+        e.x = (i % across).to_f64() * 180.0 + r.next() * 40.0
+        e.y = (i / across).to_f64() * 130.0 + r.next() * 30.0
+        e.w = 70.0 + r.next() * 80.0
+        e.h = 40.0 + r.next() * 60.0
+        if kind.is_box() && r.next() < 0.6 {
+            e.bg = Color.rgb(papers[(r.next() * 4.0).to_u64() % 4])
+            e.fill = if r.next() < 0.5 { .Hachure } else { .Solid }
+        }
+        if kind is .Rect && r.next() < 0.5 { e.round = .Adaptive }
+        if kind is .Arrow {
+            e.end_head = .Arrow
+            e.round = .Proportional
+            e.points = [Pt.new(0.0, 0.0), Pt.new(e.w / 2.0, e.h * (r.next() - 0.5)), Pt.new(e.w, e.h * r.next())]
+            e.normalize_points()
+        }
+        if kind is .Freedraw {
+            for k in 0..24u64 { e.points.push(Pt.new(k.to_f64() * e.w / 24.0, e.h / 2.0 * std.f64.sin(k.to_f64() / 3.0))) }
+            e.normalize_points()
+        }
+        if kind is .Text {
+            e.original = "Node $i"
+            e.text = "Node $i"
+            e.w = text_width(e.text, e.font_size, .Hand)
+            e.h = e.font_size * e.line_height
+        }
+        els.push(move e)
+    }
+    Doc.of(move els, seed)
+}
+
+/// The value a share `p` of `sorted` lies at or under.
+pub fn percentile(sorted: [f64], p: f64) -> f64 {
+    if sorted.len == 0 { return 0.0 }
+    sorted[std.num.min((p * sorted.len.to_f64()).to_u64(), sorted.len - 1)]
+}

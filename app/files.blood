@@ -1,0 +1,175 @@
+/// Everything that leaves the process: drawings, exports, the clipboard and file panels.
+namespace blooddraw
+
+/// Where the bundled fonts are: beside the program, inside a Mac app bundle, or in a checkout.
+pub fn font_dir() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let tries: Vec<str> = []
+    if std.sys.Env.var("BLOODDRAW_FONTS") is .Some(v) { tries.push(v.clone()) }
+    let me = own_path()
+    let cut: u64 = 0
+    for i in 0..me.len() {
+        if me.byte(i) == '/' { cut = i }
+    }
+    if cut > 0 {
+        let dir = me[0..cut]
+        tries.push("$dir/assets/fonts")
+        tries.push("$dir/../Resources/fonts")
+        tries.push("$dir/../assets/fonts")
+    }
+    tries.push("assets/fonts")
+    for t in tries {
+        if exists("$t/Excalifont.ttf") { return t.clone() }
+    }
+    "assets/fonts"
+}
+
+priv fn own_path() -> str needs { std.sys.Process } { std.sys.Process.self_path() catch { _ => return "" } }
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.lstat(path) catch { _ => return false }
+    true
+}
+
+/// The place a drawing without a name is kept, so closing the window loses nothing.
+pub fn draft_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.blooddraw/draft.excalidraw"
+}
+
+priv fn seed() -> u32 { (std.perf.now_ns() % 2147483629).to_u32() + 1 }
+
+/// Reads a drawing. `.Err` says why not, in words for the person.
+pub fn read_doc(path: str) -> Result<blooddraw.core.Doc, str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return .Err("Could not read $path") }
+    let d = blooddraw.core.load(text, seed()) catch { _ => return .Err("$path is not a valid .excalidraw file") }
+    .Ok(d)
+}
+
+/// Writes through a temporary file, so a crash never leaves half a drawing.
+pub fn write_doc(mut a: App, path: str) -> bool needs { std.sys.Fs } {
+    let text = blooddraw.core.save(a.ed.doc)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { _ => return false }
+    a.saved = a.ed.doc.stamp
+    true
+}
+
+/// `path` with its last extension replaced.
+pub fn with_extension(path: str, ext: str) -> str {
+    let cut = path.len()
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { break }
+        if path.byte(i) == '.' {
+            cut = i
+            break
+        }
+    }
+    "${path[0..cut]}.$ext"
+}
+
+priv fn ask_open() -> str needs { ui.desktop.Host } {
+    let got = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Open drawing"), allowed_extensions: ["excalidraw", "json"] }) catch { _ => return "" }
+    match got {
+        .Some(list) => if list.len() > 0 { list[0].clone() } else { "" }
+        .None => ""
+    }
+}
+
+/// Asks where to save. Without a native panel the file goes in the current folder.
+priv fn ask_save(name: str, ext: str) -> str needs { ui.desktop.Host } {
+    let got = ui.desktop.save_file(ui.desktop.SaveFileOptions { title: .Some("Save"), default_name: .Some(name.clone()), allowed_extensions: [ext.clone()] }) catch { _ => return name.clone() }
+    match got {
+        .Some(p) => p.clone()
+        .None => ""
+    }
+}
+
+/// Carries out one wish. The clipboard needs the window, so its text comes in and goes out here.
+pub fn grant(mut a: App, w: Wish, clip: str, fonts: str) -> str needs { std.sys.Fs, std.sys.Env, ui.desktop.Host, ui.WindowHost } {
+    match w {
+        .Copy | .Cut => {
+            if a.ed.is_editing() {
+                let s = a.ed.typed_selection().clone()
+                if w is .Cut && s != "" { a.ed.type_text("") }
+                return s
+            }
+            let s = blooddraw.core.clipboard_text(a.ed.doc)
+            if w is .Cut { a.ed.run(.Delete) }
+            return s
+        }
+        .Paste => {
+            if a.ed.is_editing() || !a.ed.paste(clip) { a.ed.paste_plain(clip) }
+        }
+        .CopySvg => return blooddraw.core.svg(mut a.ed.doc, mut a.scene, blooddraw.core.ExportOptions { dark: a.dark })
+        .NewFile => {
+            autosave(mut a, true)
+            if a.path == "" && a.dirty() { return "" }
+            a.show(blooddraw.core.Doc.new(seed()), "")
+        }
+        .Open => {
+            let p = ask_open()
+            if p == "" { return "" }
+            autosave(mut a, true)
+            match read_doc(p) {
+                .Ok(d) => a.show(d.clone(), p)
+                .Err(why) => a.say(why)
+            }
+        }
+        .Save | .SaveAs => {
+            a.ed.finish_text()
+            let p = if w is .Save && a.path != "" { a.path.clone() } else { ask_save(if a.path == "" { "Untitled.excalidraw" } else { a.name().clone() }, "excalidraw") }
+            if p == "" { return "" }
+            if write_doc(mut a, p) {
+                if a.path == "" { drop_draft() }
+                a.path = p.clone()
+                a.say("Saved ${a.name()}")
+            } else {
+                a.say("Could not save $p")
+            }
+        }
+        .ExportSvg | .ExportPng => {
+            let ext = if w is .ExportSvg { "svg" } else { "png" }
+            let any = a.ed.doc.els.len() > 0
+            if !any {
+                a.say("Nothing to export")
+                return ""
+            }
+            let p = ask_save(with_extension(a.name(), ext), ext)
+            if p == "" { return "" }
+            let o = blooddraw.core.ExportOptions { dark: a.dark, only_picked: a.ed.doc.els.any { e => e.picked } }
+            if export_to(mut a.ed.doc, p, o, fonts) { a.say("Exported $p") } else { a.say("Could not export $p") }
+        }
+    }
+    ""
+}
+
+/// Exports by the file's extension.
+pub fn export_to(mut d: blooddraw.core.Doc, path: str, o: blooddraw.core.ExportOptions, fonts: str) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    if std.text.ends_with(path, ".svg") {
+        let c = blooddraw.core.copy_for_export(d, o)
+        let s = blooddraw.core.Scene.new()
+        let text = blooddraw.core.svg(mut c, mut s, o)
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { _ => return false }
+        return true
+    }
+    export_png(d, path, o, fonts)
+}
+
+priv fn drop_draft() needs { std.sys.Fs, std.sys.Env } { std.sys.Fs.remove(draft_path()) catch { _ => return } }
+
+/// Saves a changed drawing once the hand has rested for two seconds, or at once with `now`. A
+/// drawing without a name goes to the draft file.
+pub fn autosave(mut a: App, now: bool) needs { std.sys.Fs, std.sys.Env } {
+    if !a.dirty() || a.bench_len > 0 { return }
+    if now { a.ed.finish_text() }
+    else if a.ed.busy() || std.perf.now_ns() < a.changed_ns + 2000000000 { return }
+    if a.path != "" {
+        if !write_doc(mut a, a.path.clone()) { a.say("Could not save ${a.name()}") }
+        return
+    }
+    let p = draft_path()
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.sys.Fs.create_dir("$home/.blooddraw") catch { _ => {} }
+    let _ = write_doc(mut a, p)
+}

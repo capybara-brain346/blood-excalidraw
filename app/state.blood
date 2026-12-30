@@ -1,0 +1,251 @@
+/// The app around the editor: what the window sends in, and what the window must do afterwards.
+///
+///     window event --Msg--> update --> Editor (pure) --> prepare Scene --> draw
+///                              '--> Wish --> main loop --> files, clipboard, dialogs
+///
+/// `update` never touches the system. It leaves a `Wish`, which the main loop carries out.
+namespace blooddraw
+
+@derive(Copy, Eq, Show)
+pub enum Wish { Copy, Cut, Paste, Open, Save, SaveAs, NewFile, ExportSvg, ExportPng, CopySvg }
+
+@derive(Eq)
+pub enum Msg {
+    Down { x: f32, y: f32, button: blooddraw.core.Button, clicks: u64, mods: blooddraw.core.Mods }
+    Move { x: f32, y: f32, mods: blooddraw.core.Mods }
+    Up { x: f32, y: f32, mods: blooddraw.core.Mods }
+    Cancel
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
+    Key { key: ui.KeyIn, mods: blooddraw.core.Mods }
+    SpaceUp
+    Text { text: str }
+    Tool { tool: blooddraw.core.Tool }
+    ToolLock
+    Do { what: blooddraw.core.Command }
+    Style { edit: blooddraw.core.StyleEdit }
+    Ask { wish: Wish }
+    Theme
+    Perf
+    Window { w: f32, h: f32, focused: bool }
+    Tick
+    Frame
+}
+
+/// Frame times of the last couple of seconds, for the overlay and the benchmark.
+pub struct Perf {
+    pub shown: bool = false
+    pub last_ns: u64 = 0
+    pub frames: Vec<f64> = []
+    pub at: u64 = 0
+    pub prepare_ms: f64 = 0.0
+    pub p50: f64 = 0.0
+    pub p99: f64 = 0.0
+    pub fps: f64 = 0.0
+    pub rss_mb: f64 = 0.0
+}
+
+priv const PERF_WINDOW: u64 = 240
+
+pub fn Perf.frame(mut p: Perf, ms: f64) {
+    if p.frames.len() < PERF_WINDOW { p.frames.push(ms) } else { p.frames[p.at % PERF_WINDOW] = ms }
+    p.at += 1
+}
+
+pub fn Perf.sum_up(mut p: Perf) {
+    let v = p.frames.clone()
+    v.sort_by({ a, b => blooddraw.core.f64_cmp(a, b) })
+    p.p50 = blooddraw.core.percentile(v, 0.5)
+    p.p99 = blooddraw.core.percentile(v, 0.99)
+    let total: f64 = 0.0
+    for x in v { total += x }
+    p.fps = if total > 0.0 { v.len().to_f64() * 1000.0 / total } else { 0.0 }
+    p.rss_mb = (std.perf.rss_bytes() ?? 0).to_f64() / 1048576.0
+}
+
+pub struct App {
+    pub ed: blooddraw.core.Editor
+    pub scene: blooddraw.core.Scene
+    pub look: Look
+    pub dark: bool = false
+    pub path: str = ""
+    /// `doc.stamp` when the file was last written.
+    pub saved: u64 = 0
+    pub changed_ns: u64 = 0
+    pub seen: u64 = 0
+    pub wishes: Vec<Wish> = []
+    pub note: str = ""
+    pub note_until: u64 = 0
+    pub perf: Perf = Perf {}
+    /// Runs the benchmark's camera and counts its frames.
+    pub bench: u64 = 0
+    pub bench_len: u64 = 0
+    pub bench_ms: Vec<f64> = []
+}
+
+pub fn App.new(move doc: blooddraw.core.Doc, dark: bool) -> App {
+    let look = Look.of(dark, doc.bg)
+    let ed = blooddraw.core.Editor.new(move doc)
+    let a = App { ed: move ed, scene: blooddraw.core.Scene.new(), look, dark }
+    a.saved = a.ed.doc.stamp
+    a.seen = a.saved
+    a
+}
+
+/// Swaps in another document.
+pub fn App.show(mut a: App, move doc: blooddraw.core.Doc, path: str) {
+    let vw = a.ed.vw
+    let vh = a.ed.vh
+    a.look = Look.of(a.dark, doc.bg)
+    a.ed = blooddraw.core.Editor.new(move doc)
+    a.ed.vw = vw
+    a.ed.vh = vh
+    a.scene.reset()
+    a.path = path.clone()
+    a.saved = a.ed.doc.stamp
+    a.seen = a.saved
+    a.ed.zoom_to_fit()
+    a.prepare()
+}
+
+pub fn App.dirty(a: App) -> bool { a.ed.doc.stamp != a.saved }
+
+pub fn App.say(mut a: App, text: str) {
+    a.note = text.clone()
+    a.note_until = std.perf.now_ns() + 4000000000
+}
+
+/// The file name for the title bar.
+pub fn App.name(a: App) -> str {
+    if a.path == "" { return "Untitled" }
+    let from: u64 = 0
+    for i in 0..a.path.len() {
+        if a.path.byte(i) == '/' { from = i + 1 }
+    }
+    a.path[from..a.path.len()]
+}
+
+/// Culls, layers and builds strokes for the next frame, so `draw` has nothing left to work out.
+pub fn App.prepare(mut a: App) {
+    let t0 = std.perf.now_ns()
+    a.scene.prepare(mut a.ed.doc, a.ed.cam, a.ed.vw, a.ed.vh)
+    a.perf.prepare_ms = (std.perf.now_ns() - t0).to_f64() / 1000000.0
+}
+
+pub fn update(mut a: App, move m: Msg) {
+    match move m {
+        .Down { x, y, button, clicks, mods } => a.ed.down(pt(x, y), button, clicks, mods)
+        .Move { x, y, mods } => a.ed.move_to(pt(x, y), mods)
+        .Up { x, y, mods } => a.ed.up(pt(x, y), mods)
+        .Cancel => if a.ed.busy() && !a.ed.is_editing() { a.ed.cancel() }
+        .Wheel { x, y, dx, dy, zoom } => a.ed.wheel(pt(x, y), -dx.to_f64(), -dy.to_f64(), zoom)
+        .Key { key, mods } => on_key(mut a, key, mods)
+        .SpaceUp => a.ed.space = false
+        .Text { text } => {
+            if text == "!" && !a.ed.is_editing() { a.ed.run(.ZoomFit) } else { a.ed.text(text) }
+        }
+        .Tool { tool } => a.ed.set_tool(tool)
+        .ToolLock => a.ed.locked = !a.ed.locked
+        .Do { what } => a.ed.run(what)
+        .Style { edit } => a.ed.restyle(edit)
+        .Ask { wish } => a.wishes.push(wish)
+        .Theme => {
+            a.dark = !a.dark
+            a.look = Look.of(a.dark, a.ed.doc.bg)
+        }
+        .Perf => a.perf.shown = !a.perf.shown
+        .Window { w, h, focused } => {
+            if a.bench_len > 0 && a.bench == 0 && a.ed.vw != w.to_f64() { a.ed.zoom_to_fit() }
+            a.ed.vw = w.to_f64()
+            a.ed.vh = h.to_f64()
+            if !focused { a.ed.space = false }
+        }
+        .Tick => {
+            if a.perf.shown { a.perf.sum_up() }
+            if a.note != "" && std.perf.now_ns() > a.note_until { a.note = "" }
+        }
+        .Frame => {}
+    }
+    if a.ed.doc.stamp != a.seen {
+        a.seen = a.ed.doc.stamp
+        a.changed_ns = std.perf.now_ns()
+    }
+    a.prepare()
+}
+
+priv fn pt(x: f32, y: f32) -> blooddraw.core.Pt { blooddraw.core.Pt.new(x.to_f64(), y.to_f64()) }
+
+priv fn on_key(mut a: App, key: ui.KeyIn, m: blooddraw.core.Mods) {
+    if key is .Char { ch } {
+        if m.cmd { chord(mut a, ch, m) }
+        return
+    }
+    if key is .Space {
+        if a.ed.is_editing() { a.ed.text(" ") } else { a.ed.space = true }
+        return
+    }
+    let k: blooddraw.core.Key = match key {
+        .Escape => .Esc
+        .Enter => .Enter
+        .Backspace => .Backspace
+        .Delete => .Delete
+        .Left => .Left
+        .Right => .Right
+        .Up => .Up
+        .Down => .Down
+        .Home => .Home
+        .End => .End
+        .Tab => .Tab
+        _ => return
+    }
+    let _ = a.ed.key(k, m)
+}
+
+/// Cmd (or Ctrl) with a letter.
+priv fn chord(mut a: App, ch: u32, m: blooddraw.core.Mods) {
+    let c = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+    if c > 127 { return }
+    match c.to_u8() {
+        'z' => a.ed.run(if m.shift { .Redo } else { .Undo })
+        'y' => a.ed.run(.Redo)
+        'a' => a.ed.run(.SelectAll)
+        'd' => a.ed.run(.Duplicate)
+        'g' => a.ed.run(if m.shift { .Ungroup } else { .Group })
+        'l' => if m.shift { a.ed.run(.Lock) }
+        'c' => a.wishes.push(.Copy)
+        'x' => a.wishes.push(.Cut)
+        'v' => a.wishes.push(.Paste)
+        'o' => a.wishes.push(.Open)
+        'n' => a.wishes.push(.NewFile)
+        's' => a.wishes.push(if m.shift { .SaveAs } else { .Save })
+        'e' => a.wishes.push(if m.shift { .ExportPng } else { .ExportSvg })
+        'p' => a.perf.shown = !a.perf.shown
+        '=' | '+' => a.ed.run(.ZoomIn)
+        '-' | '_' => a.ed.run(.ZoomOut)
+        '0' => a.ed.run(.ZoomReset)
+        ']' | '}' => a.ed.run(if m.shift { .Front } else { .Forward })
+        '[' | '{' => a.ed.run(if m.shift { .Back } else { .Backward })
+        '.' => {
+            a.dark = !a.dark
+            a.look = Look.of(a.dark, a.ed.doc.bg)
+        }
+        _ => {}
+    }
+}
+
+/// Moves the benchmark's camera to where frame `i` of `n` looks: a pan at full size, a zoom out to
+/// the whole drawing, a pan there, and a zoom back in.
+pub fn bench_camera(mut a: App, i: u64, n: u64) {
+    let t = i.to_f64() / n.to_f64()
+    let b = blooddraw.core.Aabb.new(0.0, 0.0, 1.0, 1.0)
+    for x in a.ed.doc.boxes { b = b.join(x) }
+    let far = blooddraw.core.Camera.fit(b, a.ed.vw, a.ed.vh, 20.0, 1.0)
+    let near = blooddraw.core.Camera { x: b.w() * 0.3, y: b.h() * 0.3, zoom: 1.0 }
+    let sway = std.f64.sin(t * 40.0)
+    let k = if t < 0.3 { 0.0 } else if t < 0.5 { (t - 0.3) / 0.2 } else if t < 0.8 { 1.0 } else { (1.0 - t) / 0.2 }
+    let zoom = std.f64.exp(std.f64.ln(near.zoom) * (1.0 - k) + std.f64.ln(far.zoom) * k)
+    let c = b.center()
+    let mid = blooddraw.core.Pt.new(c.x * k + (near.x + a.ed.vw / 2.0) * (1.0 - k), c.y * k + (near.y + a.ed.vh / 2.0) * (1.0 - k))
+    a.ed.cam = blooddraw.core.Camera {
+        x: mid.x - a.ed.vw / 2.0 / zoom + sway * 300.0 / zoom, y: mid.y - a.ed.vh / 2.0 / zoom + sway * 120.0 / zoom, zoom
+    }
+}

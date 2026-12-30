@@ -1,0 +1,88 @@
+/// Layers, detail, the stroke cache, and SVG.
+namespace blooddraw.core
+
+/// Whether `b` is painted after `a`, given what each draws.
+priv fn rank(kind: Kind, filled: bool, last: bool) -> u32 {
+    if kind is .Text { 2 } else if filled && !last { 0 } else { 1 }
+}
+
+test "whatever overlaps is painted in z-order" (seed: u64, mut t: std.Tape) {
+    let els: Vec<Element> = []
+    for i in 0..30 {
+        let e = Element {
+            id: "e$i", kind: [Kind.Rect, Kind.Ellipse, Kind.Text][t.pick(3)], x: t.pick(500).to_f64(), y: t.pick(400).to_f64()
+            w: 20.0 + t.pick(200).to_f64(), h: 20.0 + t.pick(200).to_f64(), text: "x"
+            bg: if t.pick(2) == 0 { Color.clear() } else { Color.rgb(0xffffff) }
+        }
+        els.push(move e)
+    }
+    let d = Doc.of(move els, 1)
+    let s = Scene.new()
+    s.prepare(mut d, Camera { x: -50.0, y: -50.0 }, 800.0, 700.0)
+    assert s.items.len() == 30
+    let layer: Vec<u32> = Vec.filled(30, 0u32)
+    for it in s.items { layer[it.ix.to_u64()] = it.layer }
+    for j in 0..30u64 {
+        for i in 0..j {
+            if !d.els[i].bounds().overlaps(d.els[j].bounds()) { continue }
+            let under = layer[i] * 3 + rank(d.els[i].kind, has_fill(d.els[i]), true)
+            let over = layer[j] * 3 + rank(d.els[j].kind, has_fill(d.els[j]), false)
+            assert under <= over
+        }
+    }
+    for k in 0..s.layers() {
+        for i in s.starts[k]..s.starts[k + 1] { assert s.items[i].layer.to_u64() == k }
+    }
+}
+
+test "panning, zooming and moving never rebuild strokes" {
+    let d = sample_doc(200, 3)
+    let s = Scene.new()
+    s.prepare(mut d, Camera {}, 4000.0, 3000.0)
+    assert s.rebuilt > 100
+    s.prepare(mut d, Camera { x: 40.0, y: 10.0 }, 4000.0, 3000.0)
+    assert s.rebuilt == 0
+    s.prepare(mut d, Camera { x: 0.0, y: 0.0, zoom: 1.3 }, 3000.0, 2000.0)
+    assert s.rebuilt == 0
+    for i in 0..200 { d.edit(i) }
+    for e in mut d.els { e.x += 5.0 }
+    s.prepare(mut d, Camera {}, 4000.0, 3000.0)
+    assert s.rebuilt == 0
+}
+
+test "only what is on screen is drawn" {
+    let d = sample_doc(400, 3)
+    let s = Scene.new()
+    s.prepare(mut d, Camera {}, 400.0, 300.0)
+    assert s.items.len() > 0 && s.items.len() < 30
+    s.prepare(mut d, Camera { x: -5000.0 }, 400.0, 300.0)
+    assert s.items.len() == 0
+}
+
+test "dashes run on across corners and curves" {
+    let e = Element { id: "a", kind: .Ellipse, w: 200.0, h: 120.0, stroke_style: .Dashed, roughness: 0.0 }
+    let g = Geo {}
+    g.build(e)
+    let n: u64 = 0
+    for i in 1..g.pass1.len() {
+        // Pieces of one dash touch; dashes are a gap apart.
+        let a = Pt.new(g.pass1[i - 1].x1.to_f64(), g.pass1[i - 1].y1.to_f64())
+        let d = a.dist(Pt.new(g.pass1[i].x0.to_f64(), g.pass1[i].y0.to_f64()))
+        assert d < 0.01 || (d > 9.5 && d < 10.5)
+        if d > 1.0 { n += 1 }
+    }
+    // The outline is about 510 units round and one dash with its gap is 18.
+    assert n >= 26 && n <= 30
+}
+
+test "SVG export is well formed and escapes text" {
+    let d = Doc.of([
+        Element { id: "a", kind: .Rect, w: 100.0, h: 50.0, bg: Color.rgb(0xffc9c9), fill: .Hachure, stroke_style: .Dashed },
+        Element { id: "b", kind: .Text, x: 10.0, y: 10.0, w: 50.0, h: 25.0, text: "a < b & c\nd", opacity: 50.0 },
+    ], 1)
+    let s = Scene.new()
+    let out = svg(mut d, mut s, ExportOptions {})
+    assert std.text.contains(out, "a &lt; b &amp; c")
+    assert std.text.contains(out, "viewBox=\"0 0 124 74\"")
+    assert std.text.ends_with(out, "</svg>\n")
+}

@@ -1,0 +1,210 @@
+/// SVG export: the same cached strokes as the screen, written as paths.
+namespace blooddraw.core
+
+@derive(Copy, Eq, Show)
+pub struct ExportOptions { pub pad: f64 = 10.0, pub background: bool = true, pub dark: bool = false, pub only_picked: bool = false }
+
+/// Up to two decimals, no trailing zeros.
+priv fn push_num(mut out: str, v: f64) {
+    let r = std.f64.round(v * 100.0) / 100.0
+    out.push(js_num(if r == 0.0 { 0.0 } else { r }))
+}
+
+priv fn push_xy(mut out: str, x: f64, y: f64) {
+    push_num(mut out, x)
+    out.push(" ")
+    push_num(mut out, y)
+}
+
+priv fn push_escaped(mut out: str, s: str) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let rep = match s.byte(i) {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => "&quot;"
+            _ => ""
+        }
+        if rep != "" {
+            out.push(s[from..i])
+            out.push(rep)
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()])
+}
+
+/// One path per width, since ink from a pencil changes width along the way.
+priv fn push_segs(mut out: str, segs: Vec<Seg>, stroke: str) {
+    let i: u64 = 0
+    while i < segs.len() {
+        let hw = segs[i].half_w
+        out.push("<path d=\"")
+        let px: f32 = 0.0
+        let py: f32 = 0.0
+        let first = true
+        while i < segs.len() && segs[i].half_w == hw {
+            let s = segs[i]
+            if first || s.x0 != px || s.y0 != py {
+                out.push("M")
+                push_xy(mut out, s.x0.to_f64(), s.y0.to_f64())
+            }
+            if s.line {
+                out.push("L")
+            } else {
+                out.push("Q")
+                push_xy(mut out, s.cx.to_f64(), s.cy.to_f64())
+                out.push(" ")
+            }
+            push_xy(mut out, s.x1.to_f64(), s.y1.to_f64())
+            px = s.x1
+            py = s.y1
+            first = false
+            i += 1
+        }
+        out.push("\" stroke=\"$stroke\" stroke-width=\"")
+        push_num(mut out, hw.to_f64() * 2.0)
+        out.push("\"/>")
+    }
+}
+
+/// The world box an export shows, or `.None` when there is nothing to export.
+pub fn export_box(mut d: Doc, o: ExportOptions) -> Option<Aabb> {
+    d.refresh()
+    let first = true
+    let b = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    for i in 0..d.els.len() {
+        if o.only_picked && !d.els[i].picked { continue }
+        b = if first { d.els[i].bounds().grow(d.els[i].stroke_width) } else { b.join(d.els[i].bounds().grow(d.els[i].stroke_width)) }
+        first = false
+    }
+    if first { .None } else { .Some(b.grow(o.pad)) }
+}
+
+priv fn paint(c: Color, dark: bool) -> str { (if dark { c.dark() } else { c }).css() }
+
+/// The whole drawing as an SVG file.
+pub fn svg(mut d: Doc, mut s: Scene, o: ExportOptions) -> str {
+    let b = export_box(mut d, o) ?? Aabb.new(0.0, 0.0, 100.0, 100.0)
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 "
+    push_xy(mut out, b.w(), b.h())
+    out.push("\" width=\"")
+    push_num(mut out, b.w())
+    out.push("\" height=\"")
+    push_num(mut out, b.h())
+    out.push("\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n")
+    out.push("<!-- made with BloodDraw -->\n")
+    if o.background { out.push("<rect width=\"100%\" height=\"100%\" fill=\"${paint(d.bg, o.dark)}\"/>\n") }
+    for i in 0..d.els.len() {
+        if o.only_picked && !d.els[i].picked { continue }
+        if d.els[i].kind is .Text {
+            text_svg(mut out, d.els[i], b, o.dark)
+            continue
+        }
+        if d.els[i].kind is .Other { continue }
+        let k = s.geo_slot(mut d.els[i])
+        shape_svg(mut out, d.els[i], s.geos[k], b, d.bg, o.dark)
+    }
+    out.push("</svg>\n")
+    out
+}
+
+priv fn open_group(mut out: str, e: Element, b: Aabb) {
+    out.push("<g transform=\"translate(")
+    push_xy(mut out, e.x - b.x0, e.y - b.y0)
+    out.push(")")
+    if e.angle != 0.0 {
+        let c = e.center()
+        out.push(" rotate(")
+        push_num(mut out, e.angle * 180.0 / std.f64.PI)
+        out.push(" ")
+        push_xy(mut out, c.x - e.x, c.y - e.y)
+        out.push(")")
+    }
+    out.push("\"")
+    if e.opacity < 100.0 {
+        out.push(" opacity=\"")
+        push_num(mut out, e.opacity / 100.0)
+        out.push("\"")
+    }
+    out.push(">")
+}
+
+priv fn shape_svg(mut out: str, e: Element, g: Geo, b: Aabb, bg: Color, dark: bool) {
+    open_group(mut out, e, b)
+    let fill = paint(e.bg, dark)
+    let ink = paint(e.stroke, dark)
+    if g.fill_poly.len() > 0 {
+        out.push("<path fill=\"$fill\" d=\"")
+        for i in 0..g.fill_poly.len() {
+            out.push(if i == 0 { "M" } else { "L" })
+            push_xy(mut out, g.fill_poly[i].x, g.fill_poly[i].y)
+        }
+        out.push("Z\"/>")
+    }
+    push_segs(mut out, g.hatch1, fill)
+    push_segs(mut out, g.hatch2, fill)
+    if g.heads.len() > 0 {
+        out.push("<path fill=\"${if g.heads_hollow { paint(bg, dark) } else { ink.clone() }}\" d=\"")
+        for t in g.heads {
+            out.push("M")
+            push_xy(mut out, t.a.x, t.a.y)
+            out.push("L")
+            push_xy(mut out, t.b.x, t.b.y)
+            out.push("L")
+            push_xy(mut out, t.c.x, t.c.y)
+            out.push("Z")
+        }
+        out.push("\"/>")
+    }
+    push_segs(mut out, g.pass1, ink)
+    push_segs(mut out, g.pass2, ink)
+    out.push("</g>\n")
+}
+
+priv fn text_svg(mut out: str, e: Element, b: Aabb, dark: bool) {
+    open_group(mut out, e, b)
+    let face = Face.of(e.font_family)
+    let family = match face {
+        .Hand => "Excalifont, Virgil, Segoe UI Emoji, cursive"
+        .Normal => "Nunito, Helvetica, Arial, sans-serif"
+        .Code => "Comic Shanns, Cascadia Code, monospace"
+    }
+    let (anchor, x): (str, f64) = match e.align {
+        .Left => ("start", 0.0)
+        .Center => ("middle", e.w / 2.0)
+        .Right => ("end", e.w)
+    }
+    out.push("<text font-family=\"$family\" font-size=\"${js_num(e.font_size)}px\" fill=\"${paint(e.stroke, dark)}\" text-anchor=\"$anchor\" xml:space=\"preserve\">")
+    let line = e.font_size * e.line_height
+    let y = baseline_ems(face, e.line_height) * e.font_size
+    let at: u64 = 0
+    while at <= e.text.len() {
+        let end = line_end(e.text, at)
+        out.push("<tspan x=\"")
+        push_num(mut out, x)
+        out.push("\" y=\"")
+        push_num(mut out, y)
+        out.push("\">")
+        push_escaped(mut out, e.text[at..end])
+        out.push("</tspan>")
+        y += line
+        at = end + 1
+    }
+    out.push("</text></g>\n")
+}
+
+/// The part of `d` an export shows, with its own copies.
+pub fn copy_for_export(d: Doc, o: ExportOptions) -> Doc {
+    let els: Vec<Element> = []
+    for e in d.els {
+        if o.only_picked && !e.picked { continue }
+        let c = e.clone()
+        c.slot = NO_SLOT
+        els.push(move c)
+    }
+    let out = Doc.of(move els, 1)
+    out.bg = d.bg
+    out
+}

@@ -1,3 +1,177 @@
+/// BloodDraw: a hand-drawn whiteboard. This file is the command line and the main loop.
 namespace blooddraw
 
-pub fn main() -> u8 { 0 }
+priv const USAGE: str = "usage: blooddraw [FILE.excalidraw]
+       blooddraw FILE.excalidraw --export OUT.svg|OUT.png [--dark] [--no-background]
+       blooddraw --bench N [--seconds S]
+options:
+  --dark    start in dark mode
+  --perf    show frame times (Cmd+P toggles them)
+"
+
+priv fn warn(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+priv fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) catch { _ => return } }
+
+struct Args { file: str = "", export: str = "", dark: bool = false, background: bool = true, perf: bool = false, bench: u64 = 0, seconds: u64 = 10, bad: str = "" }
+
+priv fn number(s: str) -> u64 {
+    let v: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return 0 }
+        v = v * 10 + (b - '0').to_u64()
+        if v > 10000000 { return 10000000 }
+    }
+    v
+}
+
+fn read_args(list: Vec<str>) -> Args {
+    let a = Args {}
+    let i: u64 = 0
+    while i < list.len() {
+        let s = list[i].clone()
+        let next = if i + 1 < list.len() { list[i + 1].clone() } else { "" }
+        i += 1
+        match s {
+            "--export" => {
+                a.export = next
+                i += 1
+            }
+            "--bench" => {
+                a.bench = number(next)
+                if a.bench == 0 { a.bad = "--bench needs a number of elements" }
+                i += 1
+            }
+            "--seconds" => {
+                a.seconds = std.num.max(number(next), 1)
+                i += 1
+            }
+            // The window toolkit reads these two itself.
+            "--headless-render" | "--frames" => i += 1
+            "--dark" => a.dark = true
+            "--no-background" => a.background = false
+            "--perf" => a.perf = true
+            _ => if std.text.starts_with(s, "-") { a.bad = "unknown option $s" } else { a.file = s }
+        }
+    }
+    a
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, ui.desktop.DesktopSys, ui.desktop.Host.Live } { run() }
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env, ui.desktop.Host } {
+    let args = read_args(std.os.args())
+    if args.bad != "" {
+        warn("blooddraw: ${args.bad}\n$USAGE")
+        return 2
+    }
+    let doc = blooddraw.core.Doc.new((std.perf.now_ns() % 2147483629).to_u32() + 1)
+    let note: str = ""
+    let draft = false
+    if args.bench > 0 {
+        doc = blooddraw.core.sample_doc(args.bench, 42)
+    } else {
+        draft = args.file == "" && exists(draft_path())
+        let from = if draft { draft_path() } else { args.file.clone() }
+        if from != "" && (draft || args.export != "" || exists(from)) {
+            match read_doc(from) {
+                .Ok(d) => doc = d.clone()
+                .Err(why) => {
+                    warn("blooddraw: $why")
+                    // Never open an unreadable file as an empty page: saving would destroy it.
+                    if !draft { return 1 }
+                }
+            }
+        }
+    }
+    let fonts = font_dir()
+    if args.export != "" {
+        let o = blooddraw.core.ExportOptions { dark: args.dark, background: args.background }
+        if export_to(mut doc, args.export, o, fonts) { return 0 }
+        warn("blooddraw: could not export ${args.export}")
+        return 1
+    }
+    let app = App.new(move doc, args.dark)
+    app.path = args.file
+    app.perf.shown = args.perf || args.bench > 0
+    app.ed.vw = 1280.0
+    app.ed.vh = 800.0
+    if app.ed.doc.els.len() > 0 { app.ed.zoom_to_fit() }
+    if draft { app.saved = std.u64.MAX }
+    app.bench_len = if args.bench > 0 { args.seconds } else { 0 }
+    app.prepare()
+    window_loop(mut app, fonts)
+}
+
+fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env, ui.desktop.Host } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.font(FACE_HAND, "$fonts/Excalifont.ttf", 0u8)
+    r.font(FACE_NORMAL, "$fonts/Nunito.ttf", 0u8)
+    r.font(FACE_CODE, "$fonts/ComicShanns.ttf", 0u8)
+    let began = std.perf.now_ns()
+    let first_frame: u64 = 0
+    while r.next(
+        mut a,
+        { (s: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) -> () =>
+            let star = if s.dirty() { " (edited)" } else { "" }
+            sh.window_with(ui.app.MAIN, "${s.name()}$star - BloodDraw", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.Size { w: 700.0, h: 480.0 }) }
+                theme: if s.dark { .Dark } else { .Light }
+            })
+            sh.on_change { info => Msg.Window { w: info.w, h: info.h, focused: info.focused } }
+            sh.every("tick", std.time.millis(500), Msg.Tick)
+            if s.bench_len > 0 { sh.frame() }
+        },
+        { (_id: ui.app.Main, s: App, mut v: ui.View<Msg>) -> () => draw(s, mut v) },
+        { (mut s: App, move m: Msg, mut c: ui.Cmds<Msg>) -> () =>
+            // Buttons take the keyboard when clicked. Give it back to the canvas.
+            if m is .Tool { .. } | .Do { .. } | .Style { .. } | .Ask { .. } | .Theme | .Window { .. } { c.focus(canvas_id()) }
+            update(mut s, move m)
+        },
+    ) {
+        while a.wishes.len() > 0 {
+            let w = a.wishes[0]
+            a.wishes.drop_front(1)
+            let clip: str = ""
+            if w is .Paste { let _ = r.with_window(ui.app.MAIN) { mut win => clip = win.clipboard_read() ?? "" } }
+            let text = grant(mut a, w, clip, fonts)
+            if text != "" { let _ = r.with_window(ui.app.MAIN) { mut win => let _ = win.clipboard_write(text) } }
+            a.prepare()
+            r.invalidate(ui.app.MAIN)
+        }
+        autosave(mut a, false)
+        let now = std.perf.now_ns()
+        if a.perf.last_ns > 0 && (a.bench_len > 0 || now - a.perf.last_ns < 100000000) { a.perf.frame((now - a.perf.last_ns).to_f64() / 1000000.0) }
+        if a.bench_len > 0 {
+            if a.perf.last_ns > 0 { a.bench_ms.push((now - a.perf.last_ns).to_f64() / 1000000.0) }
+            if first_frame == 0 { first_frame = now }
+            let done = now - first_frame
+            if done > a.bench_len * 1000000000 {
+                report(a, first_frame - began)
+                r.request_quit()
+            }
+            bench_camera(mut a, done / 1000000, a.bench_len * 1000)
+            a.prepare()
+            r.invalidate(ui.app.MAIN)
+        }
+        a.perf.last_ns = now
+    }
+    autosave(mut a, true)
+    if a.dirty() && a.bench_len == 0 { 1 } else { 0 }
+}
+
+priv fn report(a: App, open_ns: u64) needs { std.sys.Stdio } {
+    let v = a.bench_ms.clone()
+    v.sort_by({ x, y => blooddraw.core.f64_cmp(x, y) })
+    let total: f64 = 0.0
+    for x in v { total += x }
+    let fps = if total > 0.0 { v.len().to_f64() * 1000.0 / total } else { 0.0 }
+    let rss = (std.perf.rss_bytes() ?? 0).to_f64() / 1048576.0
+    out("elements ${a.ed.doc.els.len()}\nframes ${v.len()}\nfps ${fixed(fps, 1)}")
+    out("frame ms: p50 ${fixed(blooddraw.core.percentile(v, 0.5), 2)}, p95 ${fixed(blooddraw.core.percentile(v, 0.95), 2)}, p99 ${fixed(blooddraw.core.percentile(v, 0.99), 2)}")
+    out("first frame ${fixed(open_ns.to_f64() / 1000000.0, 0)} ms\nmemory ${fixed(rss, 0)} MB")
+}

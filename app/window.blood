@@ -1,0 +1,57 @@
+/// The window: input in, drawing and controls out.
+namespace blooddraw
+
+priv fn mods(m: ui.Mods) -> blooddraw.core.Mods {
+    // Ctrl stands in for Cmd away from the Mac.
+    blooddraw.core.Mods { cmd: m.cmd || m.ctrl, shift: m.shift, alt: m.opt }
+}
+
+priv fn button(b: ui.Button) -> blooddraw.core.Button {
+    match b {
+        .Left => .Left
+        .Middle => .Middle
+        .Right => .Right
+    }
+}
+
+/// Points a wheel click scrolls, for devices that report clicks and not points.
+priv const CLICK_PT: f32 = 24.0
+
+priv fn on_canvas(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let m = mods(e.mods)
+    match move e.kind {
+        .Down { button: b, clicks } => .Send(.Down { x: e.x, y: e.y, button: button(b), clicks: clicks.to_u64(), mods: m })
+        .Move => .Send(.Move { x: e.x, y: e.y, mods: m })
+        .Up { .. } => .Send(.Up { x: e.x, y: e.y, mods: m })
+        .Cancel => .Send(.Cancel)
+        .Wheel { dx, dy, precise } => {
+            let zoom = m.cmd
+            let k: f32 = if precise || dy.abs() > 8.0 || dx.abs() > 8.0 { 1.0 } else { CLICK_PT }
+            // Shift turns an ordinary wheel sideways.
+            let (x, y) = if m.shift && !precise && dx == 0.0 { (dy * k, 0.0f32) } else { (dx * k, dy * k) }
+            .Send(.Wheel { x: e.x, y: e.y, dx: x, dy: y, zoom })
+        }
+        .Key { key, .. } => .Send(.Key { key, mods: m })
+        .KeyUp { key } => if key is .Space { .Send(.SpaceUp) } else { .Pass }
+        .Text { text } => .Send(.Text { text })
+        _ => .Pass
+    }
+}
+
+pub fn canvas_id() -> ui.Id { ui.key("root").child("canvas") }
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let w = a.ed.vw.to_f32()
+    let h = a.ed.vh.to_f32()
+    let page = v.style(ui.Style { bg: .Some(a.look.page), clip_children: true })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v =>
+        v.stack("canvas", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !v.is_probe {
+                paint_scene(mut v, a.ed.doc, a.scene, a.ed.cam, w, h, a.look, true, std.u64.MAX)
+                paint_overlay(mut v, a, w, h)
+            }
+        }
+        v.on_input { move e => on_canvas(move e) }
+        paint_hud(mut v, a)
+    }
+}

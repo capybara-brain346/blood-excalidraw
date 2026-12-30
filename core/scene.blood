@@ -1,0 +1,126 @@
+/// Decides what to draw this frame: which elements are on screen, in how much detail, and in
+/// which layer. The painter only copies what this leaves behind.
+///
+///     doc + camera --cull--> on screen --detail--> geometry cache --tiles--> layers --> order
+///
+/// The GPU draws a layer's triangles, then its strokes, then its text. An element goes in the
+/// lowest layer that still puts it over everything under it, found with a coarse height map of the
+/// screen. Most drawings need a handful of layers, and strokes over strokes never need a new one.
+namespace blooddraw.core
+
+@derive(Copy, Eq, Show)
+pub enum Detail { Dot, Light, Full }
+
+@derive(Copy, Eq, Show)
+pub struct Item { pub ix: u32, pub layer: u32, pub detail: Detail }
+
+pub struct Scene {
+    /// Strokes by `Element.slot`, rebuilt only when the element's `rev` moves on.
+    pub geos: Vec<Geo> = []
+    /// What to draw, by layer and then by z-order.
+    pub items: Vec<Item> = []
+    /// `items[starts[k]..starts[k + 1]]` is layer `k`.
+    pub starts: Vec<u64> = []
+    pub rebuilt: u64 = 0
+    priv found: Vec<Item> = []
+    priv tiles: Vec<u32> = []
+}
+
+priv const TILE_PX: f64 = 32.0
+/// The window toolkit has 255 bands. Past this the topmost elements share the last layer.
+pub const MAX_LAYERS: u32 = 200
+priv const DOT_PX: f64 = 4.0
+priv const LIGHT_PX: f64 = 40.0
+
+pub fn Scene.new() -> Scene { Scene {} }
+
+/// Forgets every cached stroke, for a new document.
+pub fn Scene.reset(mut s: Scene) { s.geos = [] }
+
+pub fn Scene.layers(s: Scene) -> u64 { if s.starts.len() == 0 { 0 } else { s.starts.len() - 1 } }
+
+/// The cached strokes of `e`, built now if they are missing or old.
+pub fn Scene.geo_slot(mut s: Scene, mut e: Element) -> u64 {
+    if e.slot == NO_SLOT || e.slot.to_u64() >= s.geos.len() {
+        e.slot = s.geos.len().to_u32()
+        s.geos.push(Geo {})
+    }
+    let k = e.slot.to_u64()
+    if s.geos[k].rev != e.rev {
+        s.geos[k].build(e)
+        s.rebuilt += 1
+    }
+    k
+}
+
+pub fn Scene.prepare(mut s: Scene, mut d: Doc, cam: Camera, vw: f64, vh: f64) {
+    d.refresh()
+    s.found.clear()
+    s.rebuilt = 0
+    let view = cam.view_box(vw, vh)
+    let cols = std.f64.ceil(std.f64.max(vw, 1.0) / TILE_PX).to_u64() + 1
+    let rows = std.f64.ceil(std.f64.max(vh, 1.0) / TILE_PX).to_u64() + 1
+    s.tiles.clear()
+    for _ in 0..cols * rows { s.tiles.push(0) }
+    let top: u32 = 0
+    for i in 0..d.els.len() {
+        let b = d.boxes[i]
+        if b.x1 < view.x0 || b.x0 > view.x1 || b.y1 < view.y0 || b.y0 > view.y1 { continue }
+        let size = std.f64.max(b.w(), b.h()) * cam.zoom
+        let detail: Detail = if size < DOT_PX * 2.0 { .Dot } else if size < LIGHT_PX { .Light } else { .Full }
+        let low: u32 = 1
+        let high: u32 = 1
+        if !(detail is .Dot) {
+            let kind = d.els[i].kind
+            if kind is .Text {
+                low = 2
+                high = 2
+            } else if !(kind is .Other) {
+                let k = s.geo_slot(mut d.els[i])
+                if s.geos[k].fill.len() > 0 || s.geos[k].heads.len() > 0 { low = 0 }
+            }
+        }
+        // Tiles hold `layer * 3 + rank` of the topmost ink so far, plus one.
+        let c0 = tile((b.x0 - cam.x) * cam.zoom, cols)
+        let c1 = tile((b.x1 - cam.x) * cam.zoom, cols)
+        let r0 = tile((b.y0 - cam.y) * cam.zoom, rows)
+        let r1 = tile((b.y1 - cam.y) * cam.zoom, rows)
+        let under: u32 = 0
+        for r in r0..=r1 {
+            for c in c0..=c1 { under = std.num.max(under, s.tiles[r * cols + c]) }
+        }
+        let layer: u32 = 0
+        if under > 0 {
+            layer = (under - 1) / 3
+            if low < (under - 1) % 3 { layer += 1 }
+        }
+        layer = std.num.min(layer, MAX_LAYERS - 1)
+        let mark = layer * 3 + high + 1
+        for r in r0..=r1 {
+            for c in c0..=c1 { s.tiles[r * cols + c] = std.num.max(mark, s.tiles[r * cols + c]) }
+        }
+        top = std.num.max(top, layer)
+        s.found.push(Item { ix: i.to_u32(), layer, detail })
+    }
+    // A counting sort by layer keeps the z-order inside each one.
+    s.starts.clear()
+    for _ in 0..top.to_u64() + 2 { s.starts.push(0) }
+    for it in s.found { s.starts[it.layer.to_u64() + 1] += 1 }
+    for k in 1..s.starts.len() { s.starts[k] += s.starts[k - 1] }
+    s.items.clear()
+    s.items.reserve(s.found.len())
+    for it in s.found { s.items.push(it) }
+    for it in s.found {
+        let k = it.layer.to_u64()
+        s.items[s.starts[k]] = it
+        s.starts[k] += 1
+    }
+    let k = s.starts.len() - 1
+    while k > 0 {
+        s.starts[k] = s.starts[k - 1]
+        k -= 1
+    }
+    s.starts[0] = 0
+}
+
+priv fn tile(px: f64, n: u64) -> u64 { std.num.min(std.f64.clamp(px / TILE_PX, 0.0, 100000.0).to_u64(), n - 1) }

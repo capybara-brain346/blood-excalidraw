@@ -1,0 +1,83 @@
+/// What sits on the canvas but is not part of the drawing: selection, handles, marquee, caret.
+namespace blooddraw
+
+priv fn quad_line<Msg>(mut k: Ink, mut v: ui.View<Msg>, p: [(f32, f32); 4], w: f32, ink: ui.Color) {
+    for i in 0..4 {
+        let a = p[i]
+        let b = p[(i + 1) % 4]
+        k.line(mut v, a.0, a.1, b.0, b.1, w, ink)
+    }
+}
+
+priv fn quad_fill<Msg>(k: Ink, mut v: ui.View<Msg>, p: [(f32, f32); 4], ink: ui.Color) {
+    k.tri(mut v, p[0], p[1], p[2], ink)
+    k.tri(mut v, p[0], p[2], p[3], ink)
+}
+
+priv fn point(p: blooddraw.core.Pt) -> (f32, f32) { (p.x.to_f32(), p.y.to_f32()) }
+
+/// The screen corners of a box of element `e`'s own coordinates.
+priv fn local_quad(e: blooddraw.core.Element, b: blooddraw.core.Aabb, cam: blooddraw.core.Camera) -> [(f32, f32); 4] {
+    [
+        point(cam.to_screen(e.to_world(blooddraw.core.Pt.new(b.x0, b.y0)))), point(cam.to_screen(e.to_world(blooddraw.core.Pt.new(b.x1, b.y0)))),
+        point(cam.to_screen(e.to_world(blooddraw.core.Pt.new(b.x1, b.y1)))), point(cam.to_screen(e.to_world(blooddraw.core.Pt.new(b.x0, b.y1)))),
+    ]
+}
+
+/// The screen corners of world box `b` turned by `angle`.
+priv fn turned_quad(b: blooddraw.core.Aabb, angle: f64, cam: blooddraw.core.Camera) -> [(f32, f32); 4] {
+    let c = b.center()
+    [
+        point(cam.to_screen(blooddraw.core.Pt.new(b.x0, b.y0).rotate(c, angle))), point(cam.to_screen(blooddraw.core.Pt.new(b.x1, b.y0).rotate(c, angle))),
+        point(cam.to_screen(blooddraw.core.Pt.new(b.x1, b.y1).rotate(c, angle))), point(cam.to_screen(blooddraw.core.Pt.new(b.x0, b.y1).rotate(c, angle))),
+    ]
+}
+
+pub fn paint_overlay<Msg>(mut v: ui.View<Msg>, a: App, w: f32, h: f32) {
+    let ed = a.ed
+    let k = Ink.open(mut v, "overlay", w, h)
+    let ink = a.look.accent
+    let pad = blooddraw.core.FRAME_PX / ed.cam.zoom
+    if ed.target is .Some(i) && i < ed.doc.els.len() {
+        let b = ed.doc.els[i].local_box().grow(3.0 / ed.cam.zoom)
+        quad_line(mut k, mut v, local_quad(ed.doc.els[i], b, ed.cam), 3.0, ink.with_alpha(0.55))
+    }
+    if ed.mode is .Editing { ix, .. } {
+        let e = ed.doc.els[ix]
+        let (caret, spans) = ed.caret_boxes()
+        for s in spans { quad_fill(k, mut v, local_quad(e, s, ed.cam), ink.with_alpha(0.28)) }
+        let q = local_quad(e, caret, ed.cam)
+        k.line(mut v, q[0].0, q[0].1, q[3].0, q[3].1, 1.6, ink)
+        quad_line(mut k, mut v, local_quad(e, e.local_box().grow(4.0 / ed.cam.zoom), ed.cam), 1.0, ink.with_alpha(0.35))
+    } else if ed.mode is .Creating { .. } | .Inking { .. } | .Pointing { .. } {
+        // Nothing around a shape while it is being drawn.
+    } else if ed.tool is .Select {
+        let many = ed.picked()
+        if many.len() > 1 && many.len() <= 60 {
+            for i in many { quad_line(mut k, mut v, turned_quad(ed.doc.els[i].frame().grow(pad * 0.4), ed.doc.els[i].angle, ed.cam), 1.0, ink.with_alpha(0.55)) }
+        }
+        let line = if ed.single() is .Some(i) { ed.doc.els[i].kind.is_linear() && ed.doc.els[i].points.len() < 3 || ed.doc.els[i].kind is .Arrow } else { false }
+        if !line && ed.frame() is .Some((b, angle)) { quad_line(mut k, mut v, turned_quad(b.grow(pad), angle, ed.cam), 1.2, ink) }
+        for (handle, p) in ed.handles() {
+            let (x, y) = point(p)
+            match handle {
+                .Size { .. } => {
+                    k.line(mut v, x - 0.01, y, x + 0.01, y, 10.5, ink)
+                    k.line(mut v, x - 0.01, y, x + 0.01, y, 8.0, a.look.panel)
+                }
+                .Rotate | .Point { .. } => {
+                    k.line(mut v, x - 0.01, y, x + 0.01, y, 11.0, ink)
+                    k.line(mut v, x - 0.01, y, x + 0.01, y, 8.4, a.look.panel)
+                }
+                .Mid { .. } => k.line(mut v, x - 0.01, y, x + 0.01, y, 7.0, ink.with_alpha(0.55))
+            }
+        }
+    }
+    if ed.mode is .Marquee { from, to } {
+        let b = blooddraw.core.Aabb.of_corners(from, to)
+        let q = turned_quad(b, 0.0, ed.cam)
+        quad_fill(k, mut v, q, ink.with_alpha(0.10))
+        quad_line(mut k, mut v, q, 1.0, ink)
+    }
+    k.close(mut v)
+}

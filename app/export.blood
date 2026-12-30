@@ -1,0 +1,52 @@
+/// PNG export through an offscreen GPU surface: the same painter as the window.
+namespace blooddraw
+
+struct Shot { doc: blooddraw.core.Doc, scene: blooddraw.core.Scene, cam: blooddraw.core.Camera, w: f32, h: f32, look: Look, background: bool }
+
+@derive(Copy, Eq)
+enum NoMsg { Never }
+
+priv fn draw_shot(s: Shot, mut v: ui.View<NoMsg>) {
+    let page = v.style(ui.Style { bg: .Some(if s.background { s.look.page } else { ui.Color.clear() }) })
+    v.stack("page", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: s.h }, style: page }) { mut v =>
+        paint_scene(mut v, s.doc, s.scene, s.cam, s.w, s.h, s.look, false, std.u64.MAX)
+    }
+}
+
+/// Loads the three drawing fonts. Missing files leave the system font in place.
+pub fn load_fonts(mut sh: ui.Window, dir: str) -> bool needs { ui.WindowHost } {
+    let a = sh.font(FACE_HAND, "$dir/Excalifont.ttf", 0u8)
+    let b = sh.font(FACE_NORMAL, "$dir/Nunito.ttf", 0u8)
+    let c = sh.font(FACE_CODE, "$dir/ComicShanns.ttf", 0u8)
+    a && b && c
+}
+
+/// Renders `doc` to a PNG at `path`. Big drawings are scaled down to fit a GPU texture.
+pub fn export_png(doc: blooddraw.core.Doc, path: str, o: blooddraw.core.ExportOptions, fonts: str) -> bool needs { ui.WindowHost } {
+    let d = blooddraw.core.copy_for_export(doc, o)
+    let .Some(b) = blooddraw.core.export_box(mut d, o) else { return false }
+    let most = std.f64.max(b.w(), b.h())
+    let zoom = if most > 4000.0 { 4000.0 / most } else { 1.0 }
+    let w = std.f64.max(std.f64.ceil(b.w() * zoom), 1.0)
+    let h = std.f64.max(std.f64.ceil(b.h() * zoom), 1.0)
+    let cam = blooddraw.core.Camera { x: b.x0, y: b.y0, zoom }
+    let scene = blooddraw.core.Scene.new()
+    scene.prepare(mut d, cam, w, h)
+    let page = d.bg
+    let shot = Shot { doc: move d, scene: move scene, cam, w: w.to_f32(), h: h.to_f32(), look: Look.of(o.dark, page), background: o.background }
+    let sh = ui.Window.open(shot.w, shot.h, "BloodDraw export", if o.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return false }
+    let _ = load_fonts(mut sh, fonts)
+    let view = ui.Scene.open<NoMsg>(256, shot.w, shot.h)
+    let text = ui.OutlineText { advance: 8.5 }
+    let ok = false
+    // Glyphs can arrive a frame late, so the third frame is the one to keep.
+    for i in 0..3u64 {
+        view.invalidate()
+        let kind = view.step_with(shot, mut sh, text, draw_shot)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present_offscreen(mut view, kind, false) }
+    }
+    ok = sh.screenshot(path)
+    sh.close()
+    ok
+}

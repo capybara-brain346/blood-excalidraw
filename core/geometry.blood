@@ -34,8 +34,6 @@ pub struct Geo {
     /// Filled arrowheads. An outline head is filled with the canvas color, others with the stroke.
     pub heads: Vec<Tri> = []
     pub heads_hollow: bool = false
-    pub dash_period: f32 = 0.0
-    pub dash_duty: f32 = 1.0
     /// Everything drawn, in local coordinates before rotation.
     pub ink: Aabb = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
 }
@@ -49,8 +47,6 @@ pub fn Geo.clear(mut g: Geo) {
     g.fill_poly.clear()
     g.heads.clear()
     g.heads_hollow = false
-    g.dash_period = 0.0
-    g.dash_duty = 1.0
 }
 
 priv const PROPORTIONAL_RADIUS: f64 = 0.25
@@ -106,18 +102,6 @@ pub fn has_fill(e: Element) -> bool {
 pub fn Geo.build(mut g: Geo, e: Element) {
     g.clear()
     g.rev = e.rev
-    match e.stroke_style {
-        .Solid => {}
-        .Dashed => {
-            g.dash_period = (16.0 + e.stroke_width).to_f32()
-            g.dash_duty = (8.0 / (16.0 + e.stroke_width)).to_f32()
-        }
-        .Dotted => {
-            // A dot is as long as the stroke is wide, so the round caps make it round.
-            g.dash_period = (7.5 + e.stroke_width).to_f32()
-            g.dash_duty = (1.5 / (7.5 + e.stroke_width)).to_f32()
-        }
-    }
     match e.kind {
         .Rect => if e.round is .Sharp { build_polygon(mut g, e, rect_corners(e)) } else { build_round_rect(mut g, e) }
         .Diamond => if e.round is .Sharp { build_polygon(mut g, e, diamond_corners(e)) } else { build_round_diamond(mut g, e) }
@@ -450,7 +434,15 @@ priv fn add_hatch(mut g: Geo, e: Element, mut r: Rough, poly: [Pt]) {
 }
 
 priv fn add_outline(mut g: Geo, e: Element, ops: Vec<Op>, width: f64) {
-    push_ops(ops, width, mut g.pass1, mut g.pass2, e.stroke_style is .Solid)
+    if e.stroke_style is .Solid {
+        push_ops(ops, width, mut g.pass1, mut g.pass2, true)
+        return
+    }
+    let whole: Vec<Seg> = []
+    push_ops(ops, width, mut whole, mut g.pass2, false)
+    // Round ends add half a width to each side of a dash.
+    if e.stroke_style is .Dashed { cut_dashes(whole, 8.0, 8.0 + e.stroke_width, mut g.pass1) }
+    else { cut_dashes(whole, 0.01, 5.5 + e.stroke_width, mut g.pass1) }
 }
 
 /// Lowers `ops` to quadratic segments. Every other run is the second pass when `double` is set.
@@ -476,6 +468,78 @@ priv fn push_ops(ops: Vec<Op>, width: f64, mut first: Vec<Seg>, mut second: Vec<
             }
         }
     }
+}
+
+/// Cuts a run of segments into dashes `on` long and `off` apart, without starting again at each
+/// segment the way a per-segment pattern would.
+priv fn cut_dashes(segs: Vec<Seg>, on: f64, off: f64, mut out: Vec<Seg>) {
+    let left = on
+    let drawing = true
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    for i in 0..segs.len() {
+        let s = segs[i]
+        if i > 0 && (s.x0 != px || s.y0 != py) {
+            left = on
+            drawing = true
+        }
+        px = s.x1
+        py = s.y1
+        // Length along the segment at a few even steps, straight between them.
+        let n: u64 = if s.line { 1 } else { 8 }
+        let at: Vec<f64> = [0.0]
+        let from = seg_at(s, 0.0)
+        for k in 1..=n {
+            let p = seg_at(s, k.to_f64() / n.to_f64())
+            at.push(at[k - 1] + from.dist(p))
+            from = p
+        }
+        let total = at[n]
+        let done: f64 = 0.0
+        while total - done > left {
+            let next = done + left
+            if drawing { out.push(seg_part(s, param_at(at, done), param_at(at, next))) }
+            done = next
+            drawing = !drawing
+            left = if drawing { on } else { off }
+        }
+        if drawing && total > done { out.push(seg_part(s, param_at(at, done), 1.0)) }
+        left -= total - done
+        if left < 0.001 { left = 0.001 }
+    }
+}
+
+priv fn param_at(at: Vec<f64>, d: f64) -> f64 {
+    let n = at.len() - 1
+    for k in 1..=n {
+        if d <= at[k] {
+            let w = at[k] - at[k - 1]
+            return ((k - 1).to_f64() + (if w > 0.0 { (d - at[k - 1]) / w } else { 0.0 })) / n.to_f64()
+        }
+    }
+    1.0
+}
+
+priv fn seg_at(s: Seg, t: f64) -> Pt {
+    let u = 1.0 - t
+    if s.line { return Pt { x: s.x0.to_f64() * u + s.x1.to_f64() * t, y: s.y0.to_f64() * u + s.y1.to_f64() * t } }
+    Pt {
+        x: u * u * s.x0.to_f64() + 2.0 * u * t * s.cx.to_f64() + t * t * s.x1.to_f64()
+        y: u * u * s.y0.to_f64() + 2.0 * u * t * s.cy.to_f64() + t * t * s.y1.to_f64()
+    }
+}
+
+/// The piece of `s` between parameters `a` and `b`.
+priv fn seg_part(s: Seg, a: f64, b: f64) -> Seg {
+    let p = seg_at(s, a)
+    let q = seg_at(s, b)
+    if s.line { return line_seg(p, q, s.half_w) }
+    // The control point is the blossom at (a, b).
+    let u = 1.0 - a
+    let v = 1.0 - b
+    let cx = u * v * s.x0.to_f64() + (u * b + a * v) * s.cx.to_f64() + a * b * s.x1.to_f64()
+    let cy = u * v * s.y0.to_f64() + (u * b + a * v) * s.cy.to_f64() + a * b * s.y1.to_f64()
+    Seg { cx: cx.to_f32(), cy: cy.to_f32(), line: false, ..line_seg(p, q, s.half_w) }
 }
 
 pub fn line_seg(a: Pt, b: Pt, half_w: f32) -> Seg {
