@@ -13,7 +13,8 @@ curl -fsSL https://blood-lang.org/install.sh | sh    # installs Blood
 cd blood-excalidraw
 blood build blooddraw.main -o blooddraw
 ./blooddraw                                          # a new drawing
-./blooddraw tests/fixtures/neural-search-qa.excalidraw
+cp tests/fixtures/neural-search-qa.excalidraw sample.excalidraw    # it saves itself, so use a copy
+./blooddraw sample.excalidraw
 ```
 
 The program finds its fonts in `assets/fonts` beside the program or in the current folder. To keep

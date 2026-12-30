@@ -405,6 +405,10 @@ pub fn Editor.text(mut ed: Editor, s: str) {
         ed.view_stamp += 1
         return
     }
+    if s == "q" || s == "Q" {
+        ed.locked = !ed.locked
+        return
+    }
     let t: Tool = match s {
         "1" | "v" | "V" => .Select
         "2" | "r" | "R" => .Rect
