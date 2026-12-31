@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs BloodDraw on macOS and Linux:
-#   curl -fsSL https://raw.githubusercontent.com/capybara-brain346/blood-excalidraw/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/capybara-brain346/blooddraw/main/install.sh | sh
 #
 #   BLOODDRAW_VERSION=0.1.0   install this version, not the latest
 #   sh install.sh --uninstall remove the program; drawings stay
@@ -8,7 +8,7 @@
 # Files: ~/.local/share/blooddraw (program), ~/.local/bin/blooddraw (command).
 set -eu
 
-REPO=capybara-brain346/blood-excalidraw
+REPO=capybara-brain346/blooddraw
 APP_DIR="$HOME/.local/share/blooddraw"
 BIN_DIR="$HOME/.local/bin"
 

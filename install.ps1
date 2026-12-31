@@ -1,5 +1,5 @@
 # Installs BloodDraw on Windows 10 and 11. No administrator rights are necessary.
-#   irm https://raw.githubusercontent.com/capybara-brain346/blood-excalidraw/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/capybara-brain346/blooddraw/main/install.ps1 | iex
 #
 #   $env:BLOODDRAW_VERSION = '0.1.0'   install this version, not the latest
 #   $env:BLOODDRAW_UNINSTALL = '1'     remove the program; drawings stay
@@ -13,7 +13,7 @@
     $ProgressPreference = 'SilentlyContinue'   # the progress bar makes PowerShell 5 downloads very slow
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $repo = 'capybara-brain346/blood-excalidraw'
+    $repo = 'capybara-brain346/blooddraw'
     $dir = Join-Path $env:LOCALAPPDATA 'Programs\BloodDraw'
 
     # Reads and writes PATH without expanding %VARIABLES% that other programs put there.
