@@ -30,15 +30,16 @@ case "$target" in
         ;;
     windows-x64)
         # Blood refuses inline assembly in the C code of a downloaded package on Windows, and Clang's
-        # own <intrin.h> has some. So build with the same `ui` sources as workspace members.
+        # own <intrin.h> has some. So build with every package as a workspace member. `ui` is in vendor/.
         ws=build/release/windows-ws
         rm -rf "$ws" && mkdir -p "$ws/pkg/text"
-        cp -R app core package.blood "$ws/"
+        cp -R app core vendor package.blood "$ws/"
         want=$(awk -F'"' '/commit:/ { print $2; exit }' package.lock)
         [ "$(git -C "$T/blood-src" rev-parse HEAD)" = "$want" ] || { echo "$T/blood-src is not at $want, the commit in package.lock" >&2; exit 1; }
-        for p in abi color gpu motion ui text/font; do cp -R "$T/blood-src/pkg/$p" "$ws/pkg/$p"; done
+        for p in abi color gpu motion text/font; do cp -R "$T/blood-src/pkg/$p" "$ws/pkg/$p"; done
         sed -i 's/, source: \.Blood//; s/, allow_callbacks: \[[^]]*\]//' "$ws/package.blood"
-        echo 'Workspace { members: [".", "core", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/text/font", "pkg/ui", "pkg/ui/app", "pkg/ui/authority", "pkg/ui/desktop", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens"] }' > "$ws/workspace.blood"
+        find "$ws/vendor" -name package.blood -exec sed -i 's/, source: \.Blood//' {} +
+        echo 'Workspace { members: [".", "core", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/text/font", "vendor/ui", "vendor/ui/app", "vendor/ui/authority", "vendor/ui/desktop", "vendor/ui/doc", "vendor/ui/handoff", "vendor/ui/render_plan", "vendor/ui/tokens"] }' > "$ws/workspace.blood"
         W="$T/win"
         (cd "$ws" && INCLUDE="$W/crt;$W/Include/ucrt;$W/Include/um;$W/Include/shared;$W/Include/winrt" \
             LIB="$W/lib/vc;$W/lib/ucrt;$W/lib/um" BLOOD_CC="$W/bin/clang" BLOOD_CPU=x86-64-v2 \
