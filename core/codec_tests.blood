@@ -1,0 +1,146 @@
+/// Saving attached-element lists matches the straightforward quadratic reference.
+namespace blooddraw.core
+
+priv fn bound_lists_ref(els: Vec<Element>) -> Vec<Vec<(str, str)>> {
+    let ix: Map<str, u64> = Map.with_capacity(els.len())
+    for i in 0..els.len() { ix.insert(els[i].id.clone(), i) }
+    let now: Vec<Vec<u64>> = Vec.filled(els.len(), [])
+    for i in 0..els.len() {
+        let e = els[i]
+        if ix.lookup_str(e.container) is .Some(k) { now[k].push(i) }
+        if e.start_bind is .Some(b) {
+            if ix.lookup_str(b.id) is .Some(k) { now[k].push(i) }
+        }
+        if e.end_bind is .Some(b) {
+            if ix.lookup_str(b.id) is .Some(k) && !now[k].contains(i) { now[k].push(i) }
+        }
+    }
+    let out: Vec<Vec<(str, str)>> = []
+    for i in 0..els.len() {
+        let list: Vec<(str, str)> = []
+        let taken: Vec<u64> = []
+        for id in els[i].bound {
+            if ix.lookup_str(id) is .Some(k) {
+                if now[i].contains(k) && !taken.contains(k) {
+                    taken.push(k)
+                    list.push((id.clone(), type_name(els[k])))
+                }
+            }
+        }
+        for k in now[i] {
+            if !taken.contains(k) { list.push((els[k].id.clone(), type_name(els[k]))) }
+        }
+        out.push(move list)
+    }
+    out
+}
+
+priv fn write_list_ref(mut out: str, els: Vec<Element>) {
+    out.push("[")
+    let bound = bound_lists_ref(els)
+    for i in 0..els.len() {
+        out.push(if i > 0 { ",\n" } else { "\n" })
+        write_element(mut out, els[i], bound[i])
+    }
+    out.push(if els.len() > 0 { "\n  ]" } else { "]" })
+}
+
+priv fn save_ref(d: Doc) -> str {
+    let out = "{"
+    let first = true
+    let wrote = false
+    let root: Vec<(str, str)> = d.root.clone()
+    if root.len() == 0 {
+        root = [
+            ("type", "\"excalidraw\""), ("version", "2"), ("source", "\"blooddraw\""),
+            ("appState", "{\"viewBackgroundColor\":\"${d.bg.css()}\"}"), ("files", "{}"),
+        ]
+    }
+    for (key, value) in root {
+        if !wrote && key == "appState" {
+            out.push(if first { "\n  \"elements\": " } else { ",\n  \"elements\": " })
+            write_list_ref(mut out, d.els)
+            first = false
+            wrote = true
+        }
+        out.push(if first { "\n  " } else { ",\n  " })
+        first = false
+        out.push(std.json.encode(key))
+        out.push(": ")
+        out.push(value)
+    }
+    if !wrote {
+        out.push(if first { "\n  \"elements\": " } else { ",\n  \"elements\": " })
+        write_list_ref(mut out, d.els)
+    }
+    out.push("\n}\n")
+    out
+}
+
+priv fn same(d: Doc) { assert save(d) == save_ref(d) }
+
+priv fn arrow(move id: str, move start: str, move end: str) -> Element {
+    let e = Element { id, kind: .Arrow, w: 40.0, h: 0.0 }
+    e.points = [Pt.new(0.0, 0.0), Pt.new(40.0, 0.0)]
+    if start != "" { e.start_bind = .Some(Binding { id: start }) }
+    if end != "" { e.end_bind = .Some(Binding { id: end }) }
+    e
+}
+
+test "save matches the reference for attachment edge cases" {
+    same(Doc.of([], 1))
+    same(Doc.of([Element { id: "只有", kind: .Rect, bound: ["缺失"] }], 1))
+    same(Doc.of([
+        Element { id: "box", kind: .Rect, bound: ["a", "a", "lbl", "nope", "a"] },
+        arrow("a", "box", "box"),
+        Element { id: "lbl", kind: .Text, text: "hi", original: "hi", container: "box" },
+        arrow("u", "nope", "否"),
+    ], 1))
+    same(Doc.of([
+        Element { id: "box", kind: .Rect, bound: ["a", "a", "b"] },
+        arrow("a", "box", "box"),
+        arrow("b", "", "box"),
+        arrow("c", "box", "box"),
+    ], 2))
+}
+
+test "save matches the reference on a hub" {
+    let els: Vec<Element> = []
+    let ids: Vec<str> = []
+    for i in 0..200 {
+        let id = "x$i"
+        ids.push(id.clone())
+        let e = Element { id, kind: .Arrow, w: 10.0, h: 0.0 }
+        e.points = [Pt.new(0.0, 0.0), Pt.new(10.0, 0.0)]
+        e.end_bind = .Some(Binding { id: "hub" })
+        e.start_bind = if i % 3 == 0 { .Some(Binding { id: "hub" }) } else { .None }
+        els.push(move e)
+    }
+    let hub = Element { id: "hub", kind: .Rect, w: 100.0, h: 80.0, bound: move ids }
+    els.push(hub)
+    same(Doc.of(move els, 3))
+}
+
+test "save matches the reference on many random drawings" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let n = t.pick(12)
+        let els: Vec<Element> = []
+        for i in 0..n {
+            let id = if t.pick(4) == 0 { "d$i" } else { "id$i" }
+            let e = if t.pick(2) == 0 {
+                Element { id, kind: .Rect, w: 60.0, h: 40.0 }
+            } else if t.pick(2) == 0 {
+                Element { id, kind: .Text, text: "t", original: "t" }
+            } else {
+                arrow(id, if t.pick(2) == 0 { "id${t.pick(n + 1)}" } else { "missing" }, if t.pick(2) == 0 { "id${t.pick(n + 1)}" } else { "" })
+            }
+            if t.pick(2) == 0 { e.container = "id${t.pick(n + 1)}" }
+            let nb = t.pick(4)
+            for _ in 0..nb {
+                e.bound.push(if t.pick(3) == 0 { "missing" } else { "id${t.pick(n + 1)}" })
+            }
+            els.push(move e)
+        }
+        same(Doc.of(move els, t.pick(9).to_u32() + 1))
+    }
+}
