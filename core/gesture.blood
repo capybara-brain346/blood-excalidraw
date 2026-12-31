@@ -31,7 +31,7 @@ priv fn collect_links(mut ed: Editor, moving: Vec<u64>) {
         if b is .Some(k) && !still[k] { hit = true }
         if !hit { continue }
         let (start, end) = aims_of(ed.doc, i, a, b)
-        let label = label_of(ed.doc, i)
+        let label = ed.doc.label_at(i)
         ed.links.push(Link { ix: i, orig: ed.doc.els[i].clone(), start, end, label })
     }
 }
@@ -254,7 +254,7 @@ priv fn drag_point(mut ed: Editor, ix: u64, point: u64, p: Pt, m: Mods) {
     pts[point] = p
     solve_ends(ed.doc, false, mut pts, ed.start_aim, ed.end_aim)
     set_world_points(mut ed.doc.els[ix], pts)
-    if label_of(ed.doc, ix) is .Some(t) { layout_label(mut ed.doc, t) }
+    if ed.doc.label_at(ix) is .Some(t) { layout_label(mut ed.doc, t) }
 }
 
 /// Drops a bend that was dragged back into line.
@@ -293,7 +293,7 @@ priv fn set_end(mut ed: Editor, ix: u64, at_start: bool, to: Pt, may_bind: bool)
     let b = binding_for(ed.doc, ed.end_aim, ed.doc.els[ix].end_bind)
     ed.doc.els[ix].start_bind = a
     ed.doc.els[ix].end_bind = b
-    if label_of(ed.doc, ix) is .Some(t) { layout_label(mut ed.doc, t) }
+    if ed.doc.label_at(ix) is .Some(t) { layout_label(mut ed.doc, t) }
 }
 
 /// The stored form of an aim. An end that did not change shape keeps the fields it came with.

@@ -148,7 +148,7 @@ pub fn Editor.edit_text(mut ed: Editor, i: u64) {
 
 /// Types into the label of shape or arrow `i`, making one if there is none.
 pub fn Editor.edit_label(mut ed: Editor, i: u64) {
-    if label_of(ed.doc, i) is .Some(t) {
+    if ed.doc.label_at(i) is .Some(t) {
         ed.edit_text(t)
         return
     }

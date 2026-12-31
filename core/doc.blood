@@ -24,6 +24,8 @@ pub struct Doc {
     pub stamp: u64 = 0
     pub rng: Rng = Rng { state: 1 }
     priv ids: Map<str, u64> = Map.new()
+    /// The first label of each container id, in z-order.
+    priv labels: Map<str, u64> = Map.new()
     priv ids_ok: bool = false
     priv open: Vec<Edit> = []
     priv open_ids: Map<str, bool> = Map.new()
@@ -59,12 +61,27 @@ pub fn Doc.new_id(mut d: Doc) -> str {
 
 pub fn Doc.index_of(mut d: Doc, id: str) -> Option<u64> {
     if id == "" { return .None }
-    if !d.ids_ok {
-        d.ids.clear()
-        for i in 0..d.els.len() { d.ids.insert(d.els[i].id.clone(), i) }
-        d.ids_ok = true
-    }
+    if !d.ids_ok { build_ids(mut d) }
     d.ids.lookup_str(id)
+}
+
+/// The index of the first text in z-order whose container is element `i`'s id.
+pub fn Doc.label_at(mut d: Doc, i: u64) -> Option<u64> {
+    if !d.ids_ok { build_ids(mut d) }
+    d.labels.lookup_str(d.els[i].id)
+}
+
+priv fn build_ids(mut d: Doc) {
+    d.ids.clear()
+    d.labels.clear()
+    for i in 0..d.els.len() {
+        let e = d.els[i]
+        d.ids.insert(e.id.clone(), i)
+        if e.kind is .Text && e.container != "" && !d.labels.contains_str(e.container) {
+            d.labels.insert(e.container.clone(), i)
+        }
+    }
+    d.ids_ok = true
 }
 
 /// Brings `boxes` up to date. Cheap when nothing changed.
@@ -106,7 +123,14 @@ pub fn Doc.insert(mut d: Doc, at: u64, move e: Element) {
     d.stamp += 1
     d.open_ids.insert(el.id.clone(), true)
     d.open.push(.Insert { at, el: el.clone() })
-    if at == d.els.len() && d.ids_ok { d.ids.insert(el.id.clone(), at) } else { d.ids_ok = false }
+    if at == d.els.len() && d.ids_ok {
+        d.ids.insert(el.id.clone(), at)
+        if el.kind is .Text && el.container != "" && !d.labels.contains_str(el.container) {
+            d.labels.insert(el.container.clone(), at)
+        }
+    } else {
+        d.ids_ok = false
+    }
     if at == d.els.len() && !d.all_dirty {
         d.boxes.push(el.bounds().grow(el.ink_pad()))
     } else {
