@@ -269,15 +269,15 @@ priv fn group(mut ed: Editor) {
 }
 
 priv fn ungroup(mut ed: Editor) {
-    let outer: Vec<str> = []
+    let outer: Map<str, bool> = Map.new()
     for e in ed.doc.els {
         let n = e.groups.len()
-        if e.picked && n > 0 && !outer.contains(e.groups[n - 1]) { outer.push(e.groups[n - 1].clone()) }
+        if e.picked && n > 0 && !outer.contains_str(e.groups[n - 1]) { outer.insert(e.groups[n - 1].clone(), true) }
     }
     if outer.len() == 0 { return }
     for i in 0..ed.doc.els.len() {
         let n = ed.doc.els[i].groups.len()
-        if n > 0 && outer.contains(ed.doc.els[i].groups[n - 1]) {
+        if n > 0 && outer.contains_str(ed.doc.els[i].groups[n - 1]) {
             ed.doc.edit(i)
             ed.doc.els[i].groups.truncate(n - 1)
         }
