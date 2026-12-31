@@ -620,6 +620,70 @@ pub fn flatten(ops: [Op], mut out: Vec<Pt>) {
 
 priv fn cross3(a: Pt, b: Pt, c: Pt) -> f64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
 
+/// Points bucketed in a coarse grid, for point-in-ear tests without scanning the whole ring.
+priv struct Grid {
+    box: Aabb
+    inv_x: f64
+    inv_y: f64
+    nx: u64
+    ny: u64
+    head: Vec<u64>
+    slot: Vec<u64>
+    rows: Vec<u64>
+    alive: Vec<bool>
+}
+
+priv fn cell_of(v: f64, lo: f64, inv: f64, n: u64) -> u64 {
+    if n <= 1 { return 0 }
+    std.f64.clamp(std.f64.floor((v - lo) * inv), 0.0, (n - 1).to_f64()).to_u64()
+}
+
+priv fn Grid.build(pts: Vec<Pt>) -> Grid {
+    let n = pts.len()
+    let box = Aabb.of_corners(pts[0], pts[0])
+    for i in 1..n { box = box.include(pts[i]) }
+    let g = std.f64.clamp(std.f64.ceil(std.f64.sqrt(n.to_f64()) * 1.25), 1.0, 64.0)
+    let nx = if box.w() + box.h() > 0.0 { std.f64.clamp(std.f64.ceil(g * box.w() / std.f64.max(box.w(), box.h())), 1.0, g).to_u64() } else { 1 }
+    let ny = if box.w() + box.h() > 0.0 { std.f64.clamp(std.f64.ceil(g * box.h() / std.f64.max(box.w(), box.h())), 1.0, g).to_u64() } else { 1 }
+    let inv_x = if nx > 1 { nx.to_f64() / box.w() } else { 0.0 }
+    let inv_y = if ny > 1 { ny.to_f64() / box.h() } else { 0.0 }
+    let head: Vec<u64> = Vec.filled(nx * ny, std.u64.MAX)
+    let slot: Vec<u64> = Vec.filled(n, std.u64.MAX)
+    let rows: Vec<u64> = Vec.filled(ny, 0u64)
+    for i in 0..n {
+        let c = cell_of(pts[i].x, box.x0, inv_x, nx) + cell_of(pts[i].y, box.y0, inv_y, ny) * nx
+        slot[i] = head[c]
+        head[c] = i
+        rows[c / nx] |= 1u64 << (c % nx)
+    }
+    Grid { box, inv_x, inv_y, nx, ny, head, slot, rows, alive: Vec.filled(n, true) }
+}
+
+priv fn Grid.blocks(g: Grid, pts: Vec<Pt>, ia: u64, ib: u64, ic: u64, sign: f64) -> bool {
+    let box = Aabb.of_corners(pts[ia], pts[ib]).include(pts[ic])
+    let fx0 = cell_of(box.x0, g.box.x0, g.inv_x, g.nx)
+    let fx1 = cell_of(box.x1, g.box.x0, g.inv_x, g.nx)
+    let fy0 = cell_of(box.y0, g.box.y0, g.inv_y, g.ny)
+    let fy1 = cell_of(box.y1, g.box.y0, g.inv_y, g.ny)
+    let sel = if fx1 - fx0 >= 63 { 18446744073709551615u64 } else { ((1u64 << (fx1 - fx0 + 1)) - 1) << fx0 }
+    for iy in fy0..=fy1 {
+        let mask = g.rows[iy] & sel
+        while mask != 0 {
+            let ix = std.u64.trailing_zeros(mask)
+            mask &= mask - 1
+            let k = g.head[ix + iy * g.nx]
+            while k != std.u64.MAX {
+                if g.alive[k] && k != ia && k != ib && k != ic {
+                    let p = pts[k]
+                    if cross3(pts[ia], pts[ib], p) * sign >= 0.0 && cross3(pts[ib], pts[ic], p) * sign >= 0.0 && cross3(pts[ic], pts[ia], p) * sign >= 0.0 { return true }
+                }
+                k = g.slot[k]
+            }
+        }
+    }
+    false
+}
+
 /// Ear clipping. A polygon that crosses itself still ends, with its odd corners filled roughly.
 pub fn triangulate(poly: [Pt], mut out: Vec<Tri>) {
     let pts: Vec<Pt> = []
@@ -646,30 +710,36 @@ pub fn triangulate(poly: [Pt], mut out: Vec<Tri>) {
         return
     }
     let sign: f64 = if area >= 0.0 { 1.0 } else { -1.0 }
-    let ring: Vec<u64> = []
-    for i in 0..n { ring.push(i) }
-    let at: u64 = 0
-    let misses: u64 = 0
-    while ring.len() > 3 {
-        let m = ring.len()
-        let ia = ring[(at + m - 1) % m]
-        let ib = ring[at % m]
-        let ic = ring[(at + 1) % m]
-        let a = pts[ia]
-        let b = pts[ib]
-        let c = pts[ic]
-        let ear = cross3(a, b, c) * sign > 0.0 && no_point_inside(pts, ring, ia, ib, ic, sign)
+    let grid = Grid.build(pts)
+    let next: Vec<u64> = []
+    let prev: Vec<u64> = []
+    for i in 0..n {
+        next.push((i + 1) % n)
+        prev.push(if i == 0 { n - 1 } else { i - 1 })
+    }
+    let (head0, ib) = (0u64, 0u64)
+    let (misses, m) = (0u64, n)
+    while m > 3 {
+        let ia = prev[ib]
+        let ic = next[ib]
+        let turn = cross3(pts[ia], pts[ib], pts[ic]) * sign
+        let ear = turn > 0.0 && !grid.blocks(pts, ia, ib, ic, sign)
         if ear || misses >= m {
-            if ear || cross3(a, b, c) * sign > 0.0 { out.push(Tri { a, b, c }) }
-            let _ = ring.remove(at % m) ?? 0
+            if ear || turn > 0.0 { out.push(Tri { a: pts[ia], b: pts[ib], c: pts[ic] }) }
+            let was_head = ib == head0
+            next[ia] = ic
+            prev[ic] = ia
+            grid.alive[ib] = false
+            m -= 1
             misses = 0
-            at = if at % m == 0 { 0 } else { at % m - 1 }
+            head0 = if was_head { ic } else { head0 }
+            ib = if was_head { ic } else { ia }
         } else {
-            at = (at + 1) % m
+            if ib == prev[head0] { ib = head0 } else { ib = next[ib] }
             misses += 1
         }
     }
-    out.push(Tri { a: pts[ring[0]], b: pts[ring[1]], c: pts[ring[2]] })
+    out.push(Tri { a: pts[head0], b: pts[next[head0]], c: pts[next[next[head0]]] })
 }
 
 /// Whether the edge directions turn through one full circle, so an all-left polygon is convex
@@ -684,16 +754,4 @@ priv fn winds_once(pts: Vec<Pt>) -> bool {
         total += std.f64.atan2(cross3(a, b, c), (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y))
     }
     total.abs() < std.f64.PI * 3.0
-}
-
-priv fn no_point_inside(pts: Vec<Pt>, ring: Vec<u64>, ia: u64, ib: u64, ic: u64, sign: f64) -> bool {
-    let a = pts[ia]
-    let b = pts[ib]
-    let c = pts[ic]
-    for k in ring {
-        if k == ia || k == ib || k == ic { continue }
-        let p = pts[k]
-        if cross3(a, b, p) * sign >= 0.0 && cross3(b, c, p) * sign >= 0.0 && cross3(c, a, p) * sign >= 0.0 { return false }
-    }
-    true
 }

@@ -1,0 +1,209 @@
+/// Triangulation matches the original ear clipper triangle for triangle.
+namespace blooddraw.core
+
+priv fn g_cross(a: Pt, b: Pt, c: Pt) -> f64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+// The original slow triangulator, kept as the oracle.
+priv fn g_old_winds(pts: Vec<Pt>) -> bool {
+    let n = pts.len()
+    let total: f64 = 0.0
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        let c = pts[(i + 2) % n]
+        total += std.f64.atan2(g_cross(a, b, c), (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y))
+    }
+    total.abs() < std.f64.PI * 3.0
+}
+
+priv fn g_old_inside(pts: Vec<Pt>, ring: Vec<u64>, ia: u64, ib: u64, ic: u64, sign: f64) -> bool {
+    let a = pts[ia]
+    let b = pts[ib]
+    let c = pts[ic]
+    for k in ring {
+        if k == ia || k == ib || k == ic { continue }
+        let p = pts[k]
+        if g_cross(a, b, p) * sign >= 0.0 && g_cross(b, c, p) * sign >= 0.0 && g_cross(c, a, p) * sign >= 0.0 { return false }
+    }
+    true
+}
+
+priv fn g_old_triangulate(poly: [Pt], mut out: Vec<Tri>) {
+    let pts: Vec<Pt> = []
+    for p in poly {
+        if pts.len() == 0 || pts[pts.len() - 1].dist(p) > 0.000001 { pts.push(p) }
+    }
+    while pts.len() > 1 && pts[0].dist(pts[pts.len() - 1]) <= 0.000001 { pts.truncate(pts.len() - 1) }
+    let n = pts.len()
+    if n < 3 { return }
+    let area: f64 = 0.0
+    let left = false
+    let right = false
+    for i in 0..n {
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        let c = pts[(i + 2) % n]
+        area += a.x * b.y - b.x * a.y
+        let k = g_cross(a, b, c)
+        if k > 0.0 { left = true }
+        if k < 0.0 { right = true }
+    }
+    if !(left && right) && g_old_winds(pts) {
+        for i in 1..n - 1 { out.push(Tri { a: pts[0], b: pts[i], c: pts[i + 1] }) }
+        return
+    }
+    let sign: f64 = if area >= 0.0 { 1.0 } else { -1.0 }
+    let ring: Vec<u64> = []
+    for i in 0..n { ring.push(i) }
+    let at: u64 = 0
+    let misses: u64 = 0
+    while ring.len() > 3 {
+        let m = ring.len()
+        let ia = ring[(at + m - 1) % m]
+        let ib = ring[at % m]
+        let ic = ring[(at + 1) % m]
+        let a = pts[ia]
+        let b = pts[ib]
+        let c = pts[ic]
+        let ear = g_cross(a, b, c) * sign > 0.0 && g_old_inside(pts, ring, ia, ib, ic, sign)
+        if ear || misses >= m {
+            if ear || g_cross(a, b, c) * sign > 0.0 { out.push(Tri { a, b, c }) }
+            let _ = ring.remove(at % m) ?? 0
+            misses = 0
+            at = if at % m == 0 { 0 } else { at % m - 1 }
+        } else {
+            at = (at + 1) % m
+            misses += 1
+        }
+    }
+    out.push(Tri { a: pts[ring[0]], b: pts[ring[1]], c: pts[ring[2]] })
+}
+
+priv fn g_same(a: Vec<Tri>, b: Vec<Tri>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].a != b[i].a || a[i].b != b[i].b || a[i].c != b[i].c { return false }
+    }
+    true
+}
+
+priv fn g_check(poly: Vec<Pt>) {
+    let got: Vec<Tri> = []
+    let want: Vec<Tri> = []
+    triangulate(poly, mut got)
+    g_old_triangulate(poly, mut want)
+    assert g_same(got, want)
+}
+
+priv fn g_reversed(p: Vec<Pt>) -> Vec<Pt> {
+    let out: Vec<Pt> = Vec.with_capacity(p.len())
+    for i in 0..p.len() { out.push(p[p.len() - 1 - i]) }
+    out
+}
+
+priv fn g_convex() -> Vec<Pt> {
+    [Pt.new(0.0, 0.0), Pt.new(40.0, -5.0), Pt.new(80.0, 10.0), Pt.new(95.0, 50.0), Pt.new(60.0, 90.0), Pt.new(20.0, 80.0), Pt.new(-5.0, 45.0)]
+}
+
+priv fn g_concave() -> Vec<Pt> {
+    [Pt.new(0.0, 0.0), Pt.new(120.0, 0.0), Pt.new(120.0, 40.0), Pt.new(40.0, 40.0), Pt.new(40.0, 100.0), Pt.new(0.0, 100.0)]
+}
+
+priv fn g_spiral() -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    let n: u64 = 120
+    for i in 0..=n {
+        let t = 3.0 * 6.283185307179586 * i.to_f64() / n.to_f64()
+        let r = 10.0 + 24.0 * i.to_f64() / n.to_f64()
+        out.push(Pt.new(r * std.f64.cos(t), r * std.f64.sin(t)))
+    }
+    for i in 0..=n {
+        let j = n - i
+        let t = 3.0 * 6.283185307179586 * j.to_f64() / n.to_f64()
+        let r = 10.0 + 24.0 * j.to_f64() / n.to_f64() - 2.0
+        out.push(Pt.new(r * std.f64.cos(t), r * std.f64.sin(t)))
+    }
+    out
+}
+
+priv fn g_comb(teeth: u64) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    let w = 200.0
+    let step = w / teeth.to_f64()
+    out.push(Pt.new(0.0, 0.0))
+    out.push(Pt.new(0.0, 100.0))
+    for i in 0..teeth {
+        let x = i.to_f64() * step
+        out.push(Pt.new(x + step * 0.25, 100.0))
+        out.push(Pt.new(x + step * 0.25, 50.0))
+        out.push(Pt.new(x + step * 0.75, 50.0))
+        out.push(Pt.new(x + step * 0.75, 100.0))
+    }
+    out.push(Pt.new(w, 100.0))
+    out.push(Pt.new(w, 0.0))
+    out
+}
+
+priv fn g_wavy(n: u64) -> Vec<Pt> {
+    let out: Vec<Pt> = Vec.with_capacity(n)
+    for i in 0..n {
+        let a = i.to_f64() * 6.283185307179586 / n.to_f64()
+        let r = 100.0 + 12.0 * std.f64.sin(a * 7.0) + 4.0 * std.f64.sin(a * 31.0)
+        out.push(Pt.new(r * std.f64.cos(a), r * std.f64.sin(a)))
+    }
+    out
+}
+
+priv fn g_collinear() -> Vec<Pt> {
+    [
+        Pt.new(0.0, 0.0), Pt.new(25.0, 0.0), Pt.new(50.0, 0.0), Pt.new(100.0, 0.0)
+        Pt.new(100.0, 50.0), Pt.new(100.0, 100.0), Pt.new(50.0, 100.0), Pt.new(0.0, 100.0), Pt.new(0.0, 50.0)
+    ]
+}
+
+priv fn g_repeated() -> Vec<Pt> {
+    [
+        Pt.new(0.0, 0.0), Pt.new(0.0, 0.0), Pt.new(100.0, 0.0), Pt.new(100.0, 0.0)
+        Pt.new(100.0, 100.0), Pt.new(50.0, 50.0), Pt.new(50.0, 50.0), Pt.new(0.0, 100.0), Pt.new(0.0, 0.0)
+    ]
+}
+
+priv fn g_bowtie() -> Vec<Pt> {
+    [Pt.new(0.0, 0.0), Pt.new(10.0, 10.0), Pt.new(10.0, 0.0), Pt.new(0.0, 10.0)]
+}
+
+priv fn g_crossing_many() -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    for i in 0..60u64 {
+        let x = i.to_f64() * 7.0
+        let y = if i % 2 == 0 { 0.0 } else { 100.0 }
+        out.push(Pt.new(x, y))
+    }
+    out
+}
+
+test "triangulation matches the old ear clipper on every shape" {
+    let shapes: Vec<Vec<Pt>> = [
+        [], [Pt.new(1.0, 2.0)], [Pt.new(0.0, 0.0), Pt.new(5.0, 5.0)],
+        [Pt.new(3.0, 3.0), Pt.new(3.0, 3.0), Pt.new(3.0, 3.0)],
+        [Pt.new(0.0, 0.0), Pt.new(50.0, 0.0), Pt.new(25.0, 0.0)],
+        g_convex(), g_concave(), g_spiral(), g_comb(60), g_wavy(3000), g_collinear(), g_repeated(), g_bowtie(), g_crossing_many()
+    ]
+    for shape in shapes {
+        g_check(shape)
+        g_check(g_reversed(shape))
+    }
+}
+
+test "triangulation matches the old ear clipper on random polygons" (seed: u64, mut t: std.Tape) {
+    for _ in 0..200 {
+        let n = t.pick(14)
+        let poly: Vec<Pt> = Vec.with_capacity(n)
+        for _ in 0..n {
+            let x = (t.pick(41).to_f64() - 20.0) * 0.5
+            let y = (t.pick(41).to_f64() - 20.0) * 0.5
+            poly.push(Pt.new(x, y))
+        }
+        g_check(poly)
+    }
+}
