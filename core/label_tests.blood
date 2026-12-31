@@ -1,0 +1,191 @@
+/// Text measurement, caret places and selection boxes, against slow copies of the old walks.
+namespace blooddraw.core
+
+priv fn slow_wrapped_at(original: str, shown: str, at: u64) -> u64 {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < at && j < shown.len() {
+        if original.byte(i) == shown.byte(j) {
+            i += 1
+            j += 1
+        } else if shown.byte(j) == '\n' {
+            j += 1
+            while i < at && original.byte(i) == ' ' && (j >= shown.len() || shown.byte(j) != ' ') { i += 1 }
+        } else {
+            i += 1
+        }
+    }
+    if i == at && at < original.len() && j < shown.len() && shown.byte(j) == '\n' && original.byte(at) != '\n' && original.byte(at) != ' ' { j += 1 }
+    j
+}
+
+priv fn slow_typed_at(original: str, shown: str, at: u64) -> u64 {
+    let i: u64 = 0
+    while i < original.len() && slow_wrapped_at(original, shown, i) < at { i = next_char(original, i) }
+    i
+}
+
+priv fn slow_byte_near(e: Element, p: Pt) -> u64 {
+    let row = std.f64.max(std.f64.floor(p.y / (e.font_size * e.line_height)), 0.0).to_u64()
+    let from: u64 = 0
+    for _ in 0..row {
+        let end = line_end(e.text, from)
+        if end >= e.text.len() { break }
+        from = end + 1
+    }
+    let end = line_end(e.text, from)
+    let x = p.x - line_x(e, from, end)
+    let i = from
+    while i < end {
+        let n = next_char(e.text, i)
+        let a = text_ems(e.text, from, i, Face.of(e.font_family)) * e.font_size
+        let b = text_ems(e.text, from, n, Face.of(e.font_family)) * e.font_size
+        if x < (a + b) / 2.0 { break }
+        i = n
+    }
+    i
+}
+
+priv fn slow_caret_boxes(ed: Editor) -> (Aabb, Vec<Aabb>) {
+    let zero = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    let .Editing { ix, .. } = ed.mode else { return (zero, []) }
+    let e = ed.doc.els[ix]
+    let line = e.font_size * e.line_height
+    let c = caret_pt(e, wrapped_at(e.original, e.text, ed.caret))
+    let out: Vec<Aabb> = []
+    let lo = std.num.min(ed.caret, ed.anchor)
+    let hi = std.num.max(ed.caret, ed.anchor)
+    if lo < hi {
+        let a = wrapped_at(e.original, e.text, lo)
+        let b = wrapped_at(e.original, e.text, hi)
+        while a < b {
+            let end = std.num.min(line_end(e.text, a), b)
+            let p = caret_pt(e, a)
+            let q = caret_pt(e, end)
+            out.push(Aabb { x0: p.x, y0: p.y, x1: std.f64.max(q.x, p.x + e.font_size * 0.2), y1: p.y + line })
+            a = end + 1
+        }
+    }
+    (Aabb { x0: c.x, y0: c.y, x1: c.x, y1: c.y + line }, out)
+}
+
+priv fn text_el(text: str, align: Align, family: u64) -> Element {
+    Element {
+        id: "t", kind: .Text, w: text_width(text, 20.0, Face.of(family)), h: 25.0 * line_count(text).to_f64()
+        text: text.clone(), original: text.clone(), align, font_family: family, font_size: 20.0
+    }
+}
+
+priv fn editor_with(original: str, shown: str) -> Editor {
+    let els: Vec<Element> = []
+    els.push(Element { id: "t", kind: .Text, w: 1000.0, h: 1000.0, text: shown.clone(), original: original.clone() })
+    let ed = Editor.new(Doc.of(move els, 1))
+    ed.edit_text(0)
+    ed
+}
+
+test "byte_near matches the slow width walk" (seed: u64, mut t: std.Tape) {
+    let texts = ["", "a", "hello world", "a\nb\nc\nd", "  a   b  \n c", "supercalifragilisticexpialidocious", "héllo 世界 x"]
+    for s in texts {
+        for family in [5u64, 3, 2] {
+            for align in [Align.Left, .Center, .Right] {
+                let e = text_el(s, align, family)
+                let w = std.f64.max(e.w + 30.0, 60.0)
+                e.w = w
+                for k in 0..9u64 {
+                    let x = -10.0 + (w + 20.0) * k.to_f64() / 8.0
+                    for row in 0..(line_count(s) + 1) {
+                        let p = Pt.new(x, row.to_f64() * 25.0 + 8.0)
+                        assert byte_near(e, p) == slow_byte_near(e, p)
+                    }
+                }
+            }
+        }
+    }
+    for original in ["  several    spaces   at a break  ", "supercalifragilisticexpialidocious", "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten"] {
+        for width in [25.0f64, 60.0] {
+            let e = text_el(wrap_text(original, width, 20.0, .Hand), .Center, 5)
+            let p = Pt.new(e.w * 0.6, 8.0)
+            assert byte_near(e, p) == slow_byte_near(e, p)
+            let q = Pt.new(e.w * 0.2, 25.0 * 2.0 + 8.0)
+            assert byte_near(e, q) == slow_byte_near(e, q)
+        }
+    }
+    for _ in 0..30 {
+        let s: str = ""
+        for _ in 0..t.pick(25) {
+            s.push(["a", "m", "W", " ", "  ", "\n", "é", "世"][t.pick(8)])
+        }
+        let shown = if t.pick(2) == 0 { s.clone() } else { wrap_text(s, 30.0 + t.pick(100).to_f64(), 20.0, .Normal) }
+        let e = text_el(shown, [Align.Left, .Center, .Right][t.pick(3)], [5u64, 3, 2][t.pick(3)])
+        let p = Pt.new(t.pick(400).to_f64() - 100.0, t.pick(150).to_f64())
+        assert byte_near(e, p) == slow_byte_near(e, p)
+    }
+}
+
+test "typed_at matches the slow wrap walk" {
+    let originals = [
+        "", "a", "hello world", "a\nb\nc", "  a   b  \n c", "a\n\nb",
+        "  several    spaces   at a break  ", "supercalifragilisticexpialidocious", "héllo 世界 🎉 x"
+    ]
+    for original in originals {
+        let showns: Vec<str> = [original.clone()]
+        for width in [0.1f64, 20.0, 45.5, 80.0, 200.0] {
+            showns.push(wrap_text(original, width, 20.0, .Hand))
+        }
+        for shown in showns {
+            for at in 0..=shown.len() + 1 {
+                assert typed_at(original, shown, at) == slow_typed_at(original, shown, at)
+            }
+        }
+    }
+    let long = ""
+    for i in 0..40 { long.push(if i % 7 == 0 { " " } else if i % 11 == 0 { "\n" } else { "ab" }) }
+    for shown in [long.clone(), wrap_text(long, 37.0, 20.0, .Normal), wrap_text(long, 100.0, 20.0, .Code)] {
+        for at in 0..=shown.len() {
+            assert typed_at(long, shown, at) == slow_typed_at(long, shown, at)
+        }
+    }
+}
+
+test "typed_at agrees with the slow walk on random wraps" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let s: str = ""
+        for _ in 0..t.pick(30) + 1 { s.push(["a", "mm", " ", "  ", "\n", "word", "é", "世"][t.pick(8)]) }
+        let shown = wrap_text(s, 10.0 + t.pick(100).to_f64(), 20.0, [Face.Hand, .Normal, .Code][t.pick(3)])
+        let at = t.pick(shown.len() + 1)
+        assert typed_at(s, shown, at) == slow_typed_at(s, shown, at)
+        let i = t.pick(s.len() + 1)
+        assert typed_at(s, shown, wrapped_at(s, shown, i)) == slow_typed_at(s, shown, wrapped_at(s, shown, i))
+    }
+}
+
+test "caret boxes match the slow per-line walk" {
+    let originals = ["", "a", "hello world", "a\nb\nc\nd", "  a   b  \n c", "héllo 世界\nsecond line\nthird", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np"]
+    for original in originals {
+        let showns = [original.clone(), wrap_text(original, 40.0, 20.0, .Hand), wrap_text(original, 0.1, 20.0, .Normal)]
+        for shown in showns {
+            let ed = editor_with(original.clone(), shown)
+            let n = original.len()
+            let spots = [0u64, 1, n / 3, n / 2, n, n + 1]
+            for caret in spots {
+                for anchor in spots {
+                    ed.caret = std.num.min(caret, n)
+                    ed.anchor = std.num.min(anchor, n)
+                    let (ca, ba) = ed.caret_boxes()
+                    let (cb, bb) = slow_caret_boxes(ed)
+                    assert ca == cb && ba.len() == bb.len()
+                    for i in 0..ba.len() { assert ba[i] == bb[i] }
+                }
+            }
+        }
+    }
+    let wrap = "one two three four five six seven eight nine ten\neleven twelve\n\nlast"
+    let ed = editor_with(wrap, wrap_text(wrap, 55.0, 20.0, .Code))
+    ed.anchor = 0
+    ed.caret = wrap.len()
+    let (ca, ba) = ed.caret_boxes()
+    let (cb, bb) = slow_caret_boxes(ed)
+    assert ca == cb && ba.len() == bb.len()
+    for i in 0..ba.len() { assert ba[i] == bb[i] }
+}
