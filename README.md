@@ -84,7 +84,7 @@ Use Ctrl in place of Cmd on Linux.
 | Cmd+`]` `[` | Forward, backward. Shift goes to the front or the back |
 | Cmd+N, O, S, Shift+S | New, open, save, save as |
 | Cmd+E, Cmd+Shift+E | Export SVG, export PNG. With a selection, only the selection |
-| Cmd+`.` | Clot (dark page) or gauze (light page). `--light` starts on gauze |
+| Cmd+`.` | Dark or light page. `--light` starts with the light one |
 | Cmd+P | Frame times |
 
 ## Saving
@@ -96,23 +96,31 @@ keeps the fields of a file that it does not know.
 
 ## The look
 
-The controls are one body of blood that hangs from the edge of the window. Each part copies something
-that real blood does:
+The design follows [blood-lang.org](https://blood-lang.org/): an ink-black page, bone and gray text in
+the site's own typeface (OpenMono), thin lines and flat square panels. Red is rare. It marks the tool
+in use, a chosen setting, unsaved work, the opacity, and it is the color of the default ink.
 
-| Real blood | In the program |
-|---|---|
-| Thin blood lets light through, deep blood does not | A bright rim, a dark core. Text is on the core |
-| Surface tension | Round corners, and a film that climbs the sides of each bar |
-| It runs down | The settings pour down the left side when you need them |
-| It drips | A drip hangs under the tool in use and moves with it. A drop falls when you save |
-| It is wet, then it dries | A new shape shines for one second |
-| Red cells are dented discs | The color buttons |
-| Serum is yellow | The selection frame, so that it shows on red ink |
-| A blood tube | The opacity control |
+Where there is blood, it is a lit liquid. A fragment shader works it out for each pixel on the GPU:
 
-The default ink is artery red. The other inks are clot, vein, serum and bruise. On the dark page,
-strong colors keep their hue and pale colors turn over. The file keeps the true colors, so Excalidraw
-shows them on its own page. Motion stops when the blood is at rest, and then no frames are drawn for it.
+```
+ shape, time, light          height of        slope
+ (one 64-byte      --> GPU:  the liquid  -->  (normal)  --+--> absorption: deep is dark, thin is red
+  instance)                                               +--> glow on the side away from the light
+                                                          +--> Fresnel reflection of a dark room
+                                                          '--------------> pixel
+```
+
+- A film spreads from the middle when you choose a tool, and settles.
+- Red ink is wet when you let go, and dries in about three seconds. It keeps some of its shine.
+- The light on the controls leans with the pointer.
+- At rest, the blood asks for no new frames.
+- Ink in any other color is flat. So is red ink in an SVG file, which has no shaders. PNG has the light.
+- The file keeps the true colors, so Excalidraw shows them on its own page.
+
+Blood's `ui` package has no way to add a shader. `vendor/ui` is a copy of it from v0.0.28 with one
+change: the stroke shader has four more kinds. `vendor/ui/blood.shader` is the source, and
+`tools/shader.py` writes it into the Vulkan, Metal and Direct3D files. The tests, the examples and the
+Android, web and terminal parts are left out of the copy.
 
 ## How it works
 
@@ -143,8 +151,7 @@ shows them on its own page. Motion stops when the blood is at rest, and then no 
 - The GPU paints all fills, then all strokes, then all text. `core/scene.blood` puts shapes that
   overlap on different layers, so the z-order stays correct with few draw calls.
 - Shapes under 8 points are one line. Shapes under 40 points lose the second pen pass.
-- `app/flow.blood` has the shape, the shading and the motion of the blood. It is triangles and strokes,
-  not images, so it is sharp at every size.
+- `app/wet.blood` fills the instances of the blood shader and keeps the time of its motion.
 - `app/glyphs.blood` cuts letters into triangles for turned text, because the `ui` package turns
   text only on Android.
 

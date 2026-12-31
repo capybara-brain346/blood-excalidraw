@@ -1,0 +1,2 @@
+vendor/** linguist-vendored
+vendor/ui/mac/*.metallib binary

@@ -151,7 +151,6 @@ pub fn grant(mut a: App, w: Wish, clip: str, fonts: str) -> str needs { std.sys.
                 }
                 a.path = p.clone()
                 a.say("Saved ${a.name()}")
-                a.let_fall(FILE_W - 26.0, BAR + 4.0)
             } else {
                 a.say("Could not save $p")
             }
@@ -168,7 +167,6 @@ pub fn grant(mut a: App, w: Wish, clip: str, fonts: str) -> str needs { std.sys.
             let o = blooddraw.core.ExportOptions { dark: a.dark, only_picked: a.ed.doc.els.any { e => e.picked } }
             if export_to(mut a.ed.doc, p, o, fonts) {
                 a.say("Exported $p")
-                a.let_fall(FILE_W - 26.0, BAR + 4.0)
             } else { a.say("Could not export $p") }
         }
     }

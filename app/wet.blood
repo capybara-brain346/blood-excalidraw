@@ -1,0 +1,142 @@
+/// Blood as a lit liquid, and the clock that moves it.
+///
+/// The surfaces are fragment shaders in `vendor/ui` (`shaders.wgsl.inc`, `shaders.metal.inc`,
+/// `shaders.hlsl`, the block marked "BloodDraw"). This file only fills the instance they read:
+///
+///     shape, time, light --StrokeInst (64 bytes)--> GPU: height -> slope -> absorption,
+///                                                   glow, Fresnel, reflected room --> pixel
+///
+/// Blood is rare here on purpose: the tool in use, a chosen setting, the opacity, the mark, and
+/// red ink. The rest of the window is flat black, gray and bone.
+namespace blooddraw
+
+/// Kinds that the patched stroke shader knows, next to `ui.engine.STROKE_LINE` and its friends.
+priv const INK: u32 = 16
+priv const FILM: u32 = 17
+priv const DROP: u32 = 18
+priv const MIST: u32 = 19
+
+/// The red of blood-lang.org.
+pub const BLOOD: ui.Color = ui.Color.srgb(214u8, 27u8, 48u8, 1.0)
+
+/// How much of its shine blood keeps when it has dried.
+pub const DRY: f32 = 0.55
+priv const DRY_NS: u64 = 2600000000
+/// A film settles for this long after a touch.
+priv const SETTLE_NS: u64 = 1300000000
+
+/// What moves. Everything comes to rest, and then no more frames are drawn.
+struct Flow {
+    tool: blooddraw.core.Tool = .Select
+    tool_ns: u64 = 0
+    /// The newest shape dries: its place in the drawing, and since when.
+    wet: u64 = std.u64.MAX
+    wet_ns: u64 = 0
+    now_ns: u64 = 0
+    /// Where the pointer is, -1 to 1 from the middle of the window. The light leans with it.
+    lean_x: f32 = 0.0
+    lean_y: f32 = 0.0
+}
+
+/// Moves the blood to time `now`.
+pub fn App.run_flow(mut a: App, now: u64) {
+    a.flow.now_ns = now
+    if a.flow.tool != a.ed.tool {
+        a.flow.tool = a.ed.tool
+        a.flow.tool_ns = now
+    }
+    if a.flow.wet != std.u64.MAX && (now > a.flow.wet_ns + DRY_NS || a.flow.wet >= a.ed.doc.els.len()) { a.flow.wet = std.u64.MAX }
+    a.look.newest = a.flow.wet
+    a.look.sheen = if a.flow.wet == std.u64.MAX { DRY } else { 1.0 - (1.0 - DRY) * seconds(a.flow.wet_ns, now) * 1.0e9 / DRY_NS.to_f32() }
+}
+
+/// Whether the next frame would look different.
+pub fn App.is_flowing(a: App) -> bool { a.flow.tool != a.ed.tool || a.flow.wet != std.u64.MAX || a.flow.now_ns < a.flow.tool_ns + SETTLE_NS }
+
+/// Seconds since the tool in use was chosen.
+pub fn App.tool_age(a: App) -> f32 { seconds(a.flow.tool_ns, a.flow.now_ns) }
+
+priv fn seconds(from: u64, to: u64) -> f32 { (to - std.num.min(from, to)).to_f32() / 1.0e9 }
+
+priv fn push_wet<Msg>(mut k: Ink, mut v: ui.View<Msg>, kind: u32, p: [f32; 6], pad: f32, extra: f32, arc: [f32; 4], seed: u32, ink: ui.Color) {
+    v.decl.strokes.push(ui.engine.stroke_inst(
+        p[0], p[1], p[2], p[3], p[4], p[5], pad, extra, arc[0], arc[1], arc[2], arc[3], seed, kind, 0u32, ink, 1.0, ui.engine.NO_CLIP,
+    ))
+    v.decl.canvas_clip.push(ui.Rect.zero())
+    v.decl.drift.push(ui.canvas.Drift.Still)
+    k.count += 1
+}
+
+/// One piece of a liquid stroke. `h0` and `h1` are its half widths at the two ends, `walk` is how
+/// far along the stroke it starts. `ends` has bit 1 if the start is a free end, bit 2 for the end.
+fn Ink.liquid<Msg>(mut k: Ink, mut v: ui.View<Msg>, p: [f32; 6], h0: f32, h1: f32, walk: f32, ends: u32, wet: f32, seed: u32, ink: ui.Color) {
+    push_wet(mut k, mut v, INK, p, std.f32.max(h0, h1) * 1.2, walk, [h0, h1, wet, ends.to_f32()], seed, ink)
+}
+
+/// A film of blood with a worn edge in the box `x, y, w, h`, touched at `tx, ty` `age` seconds ago.
+fn Ink.film<Msg>(mut k: Ink, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, tx: f32, ty: f32, age: f32, wear: f32, deep: f32, a: App, seed: u32) {
+    push_wet(mut k, mut v, FILM, [x, y, x + w, y + h, tx, ty], 0.0, age, [wear, deep, a.flow.lean_x * 0.16, a.flow.lean_y * 0.16], seed, BLOOD)
+}
+
+/// A drop that fills the box.
+fn Ink.drop<Msg>(mut k: Ink, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, a: App) {
+    push_wet(mut k, mut v, DROP, [x, y, x + w, y + h, x, y], 0.0, 0.0, [0.0, 0.0, a.flow.lean_x * 0.2, a.flow.lean_y * 0.2], 0u32, BLOOD)
+}
+
+/// The page, with a trace of blood far out of focus behind it and the grain of paper.
+pub fn paint_page<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, look: Look) {
+    let k = Ink.open(mut v, "mist", w, h)
+    push_wet(mut k, mut v, MIST, [0.0, 0.0, w, h, 0.0, 0.0], 0.0, 0.0, [if look.dark { 1.0f32 } else { 0.0 }, 0.012, 0.0, 0.0], 0u32, look.page)
+    k.close(mut v)
+}
+
+/// Draws strokes as liquid. Neighbors that share a point become one body: a chain of curves
+/// through the middles of straight pieces, so the light runs on without a joint.
+pub fn paint_liquid<Msg>(mut k: Ink, mut v: ui.View<Msg>, segs: Vec<blooddraw.core.Seg>, m: Affine, zoom: f32, ink: ui.Color, wet: f32, seed: u32) {
+    let n = segs.len()
+    let walk: f32 = 0.0
+    let widest: f32 = 0.5
+    for s in segs { widest = std.f32.max(widest, s.half_w * zoom) }
+    // The shader reads the seed from the low ten bits and the size of the pattern from the rest.
+    let mixed = seed % 1024 + std.f32.min(widest * 16.0, 16000.0).to_u32() * 1024
+    for i in 0..n {
+        let s = segs[i]
+        let before = i > 0 && joins(segs[i - 1], s)
+        let after = i + 1 < n && joins(s, segs[i + 1])
+        let half = std.f32.max(s.half_w * zoom, 0.45)
+        let h0 = if before { (half + std.f32.max(segs[i - 1].half_w * zoom, 0.45)) * 0.5 } else { half }
+        let h1 = if after { (half + std.f32.max(segs[i + 1].half_w * zoom, 0.45)) * 0.5 } else { half }
+        let (x0, y0) = m.at(s.x0, s.y0)
+        let (x1, y1) = m.at(s.x1, s.y1)
+        let long = std.f32.hypot(x1 - x0, y1 - y0)
+        let first = if before { 0u32 } else { 1u32 }
+        let last = if after { 0u32 } else { 2u32 }
+        if s.line && (before || after) && (!before || segs[i - 1].line) && (!after || segs[i + 1].line) {
+            let mx = (x0 + x1) * 0.5
+            let my = (y0 + y1) * 0.5
+            if !before { k.liquid(mut v, [x0, y0, (x0 + mx) * 0.5, (y0 + my) * 0.5, mx, my], h0, half, walk, first, wet, mixed, ink) }
+            if after {
+                let (x2, y2) = m.at(segs[i + 1].x1, segs[i + 1].y1)
+                k.liquid(mut v, [mx, my, x1, y1, (x1 + x2) * 0.5, (y1 + y2) * 0.5], half, std.f32.max(segs[i + 1].half_w * zoom, 0.45), walk + long * 0.5, 0u32, wet, mixed, ink)
+            } else {
+                k.liquid(mut v, [mx, my, (mx + x1) * 0.5, (my + y1) * 0.5, x1, y1], half, h1, walk + long * 0.5, last, wet, mixed, ink)
+            }
+        } else {
+            let (cx, cy) = if s.line { ((x0 + x1) * 0.5, (y0 + y1) * 0.5) } else { m.at(s.cx, s.cy) }
+            k.liquid(mut v, [x0, y0, cx, cy, x1, y1], h0, h1, walk, first | last, wet, mixed, ink)
+        }
+        walk += long
+        if !after { walk = 0.0 }
+    }
+}
+
+/// Whether `b` goes on from `a` without a sharp corner.
+priv fn joins(a: blooddraw.core.Seg, b: blooddraw.core.Seg) -> bool {
+    if (a.x1 - b.x0).abs() + (a.y1 - b.y0).abs() > 0.02 { return false }
+    let ax = if a.line { a.x1 - a.x0 } else { a.x1 - a.cx }
+    let ay = if a.line { a.y1 - a.y0 } else { a.y1 - a.cy }
+    let bx = if b.line { b.x1 - b.x0 } else { b.cx - b.x0 }
+    let by = if b.line { b.y1 - b.y0 } else { b.cy - b.y0 }
+    let turn = ax * bx + ay * by
+    turn > 0.0 && turn * turn > 0.5 * (ax * ax + ay * ay) * (bx * bx + by * by)
+}

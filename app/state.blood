@@ -145,7 +145,11 @@ pub fn update(mut a: App, move m: Msg) {
     let drawing = a.ed.mode is .Creating { .. } | .Inking { .. } | .Pointing { .. }
     match move m {
         .Down { x, y, button, clicks, mods } => a.ed.down(pt(x, y), button, clicks, mods)
-        .Move { x, y, mods } => a.ed.move_to(pt(x, y), mods)
+        .Move { x, y, mods } => {
+            a.flow.lean_x = std.f32.clamp(x / a.ed.vw.to_f32() * 2.0 - 1.0, -1.0, 1.0)
+            a.flow.lean_y = std.f32.clamp(y / a.ed.vh.to_f32() * 2.0 - 1.0, -1.0, 1.0)
+            a.ed.move_to(pt(x, y), mods)
+        }
         .Up { x, y, mods } => a.ed.up(pt(x, y), mods)
         .Cancel => if a.ed.busy() && !a.ed.is_editing() { a.ed.cancel() }
         .Wheel { x, y, dx, dy, zoom } => a.ed.wheel(pt(x, y), -dx.to_f64(), -dy.to_f64(), zoom)

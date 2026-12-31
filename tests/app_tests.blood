@@ -99,6 +99,35 @@ test "the GPU paints shapes, fills and text, the same way each time" {
     }
 }
 
+test "red ink is lit like a liquid, and other ink is flat" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let a = App.new(blooddraw.core.Doc.new(5), false)
+        update(mut a, .Tool { tool: .Line })
+        update(mut a, .Style { edit: .Width(4.0) })
+        drag(mut a, 100.0, 100.0, 400.0, 160.0)
+        let o = blooddraw.core.ExportOptions {}
+        let (wet, _, _) = export_pixels(a.ed.doc, o, "assets/fonts", Glyphs.open("assets/fonts"))
+        a.ed.doc.els[0].stroke = blooddraw.core.Color.rgb(0xe03131)
+        let (flat, _, _) = export_pixels(a.ed.doc, o, "assets/fonts", Glyphs.open("assets/fonts"))
+        // Flat ink is one color but for its soft edge. Blood runs from near black to bright.
+        assert count(flat, 0xe0, 0x31, 0x31) > 400
+        assert reds(wet) > 60
+    }
+}
+
+/// How many different strengths of red the opaque dark red pixels have.
+fn reds(px: Vec<u8>) -> u64 {
+    let seen: [bool; 256] = [false; 256]
+    let i: u64 = 0
+    while i + 3 < px.len() {
+        if px[i + 1] < 70 { seen[px[i].to_u64()] = true }
+        i += 4
+    }
+    let n: u64 = 0
+    for s in seen { if s { n += 1 } }
+    n
+}
+
 test "turned text is painted turned" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let a = App.new(blooddraw.core.Doc.new(5), false)

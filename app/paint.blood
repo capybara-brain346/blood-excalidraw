@@ -7,38 +7,45 @@
 namespace blooddraw
 
 /// Colors around the drawing. The drawing's own colors go through `Color.dark` on the dark page.
-///
-/// The controls are the same blood on both pages: rim, skin, flesh and core are one liquid at
-/// four depths. `accent` is serum, the yellow part of blood, so a selection shows on red ink.
+/// Only grays and bone: red is left to the blood in `wet.blood`.
 pub struct Look {
     pub dark: bool
     pub page: ui.Color
     pub grid: ui.Color
+    /// Selection frames and handles.
     pub accent: ui.Color
-    pub rim: ui.Color
-    pub skin: ui.Color
-    pub flesh: ui.Color
-    pub core: ui.Color
-    pub fresh: ui.Color
+    pub panel: ui.Color
+    pub raised: ui.Color
+    pub line: ui.Color
     pub text: ui.Color
     pub muted: ui.Color
+    /// The shape that is still drying, and how much blood shines.
+    pub newest: u64 = std.u64.MAX
+    pub sheen: f32 = DRY
 }
 
 /// The colors of a page as the file has it. Exports use this.
 pub fn Look.of(dark: bool, page: blooddraw.core.Color) -> Look {
-    Look {
-        dark, page: to_ui(if dark { page.dark() } else { page }, 1.0)
-        grid: if dark { ui.Color.srgb(255u8, 92u8, 92u8, 0.17) } else { ui.Color.srgb(120u8, 20u8, 20u8, 0.20) }
-        accent: if dark { ui.Color.srgb(240u8, 196u8, 108u8, 1.0) } else { ui.Color.srgb(176u8, 112u8, 10u8, 1.0) }
-        rim: ui.Color.srgb(196u8, 16u8, 32u8, 1.0), skin: ui.Color.srgb(158u8, 10u8, 25u8, 1.0), flesh: ui.Color.srgb(112u8, 5u8, 17u8, 1.0), core: ui.Color.srgb(74u8, 2u8, 11u8, 1.0)
-        fresh: ui.Color.srgb(224u8, 22u8, 40u8, 1.0), text: ui.Color.srgb(250u8, 231u8, 222u8, 1.0), muted: ui.Color.srgb(222u8, 152u8, 146u8, 1.0)
+    let paper = to_ui(if dark { page.dark() } else { page }, 1.0)
+    if dark {
+        Look {
+            dark, page: paper, grid: gray(255u8, 0.085), accent: ui.Color.srgb(226u8, 222u8, 214u8, 1.0), panel: ui.Color.srgb(20u8, 19u8, 18u8, 1.0)
+            raised: ui.Color.srgb(33u8, 31u8, 30u8, 1.0), line: ui.Color.srgb(58u8, 56u8, 54u8, 1.0), text: ui.Color.srgb(236u8, 233u8, 227u8, 1.0), muted: ui.Color.srgb(142u8, 138u8, 133u8, 1.0)
+        }
+    } else {
+        Look {
+            dark, page: paper, grid: gray(0u8, 0.13), accent: ui.Color.srgb(44u8, 41u8, 39u8, 1.0), panel: ui.Color.srgb(227u8, 223u8, 216u8, 1.0)
+            raised: ui.Color.srgb(212u8, 207u8, 199u8, 1.0), line: ui.Color.srgb(176u8, 170u8, 162u8, 1.0), text: ui.Color.srgb(22u8, 20u8, 19u8, 1.0), muted: ui.Color.srgb(104u8, 98u8, 92u8, 1.0)
+        }
     }
 }
 
-/// The colors in the window: white paper is shown as gauze.
+priv fn gray(v: u8, a: f32) -> ui.Color { ui.Color.srgb(v, v, v, a) }
+
+/// The colors in the window: a white page is ink black in the dark, and unbleached paper in the light.
 pub fn Look.room(dark: bool, page: blooddraw.core.Color) -> Look {
     let k = Look.of(dark, page)
-    if !dark && page == blooddraw.core.Color.rgb(0xffffff) { k.page = ui.Color.srgb(244u8, 236u8, 226u8, 1.0) }
+    if page == blooddraw.core.Color.rgb(0xffffff) { k.page = if dark { gray(10u8, 1.0) } else { ui.Color.srgb(240u8, 237u8, 231u8, 1.0) } }
     k
 }
 
@@ -47,6 +54,8 @@ pub fn to_ui(c: blooddraw.core.Color, alpha: f32) -> ui.Color { ui.Color.srgb(c.
 pub const FACE_HAND: u8 = 16
 pub const FACE_NORMAL: u8 = 17
 pub const FACE_CODE: u8 = 18
+/// The controls speak in the typeface of blood-lang.org.
+pub const FACE_UI: u8 = 19
 
 priv fn face_id(f: blooddraw.core.Face) -> u8 {
     match f {
@@ -166,7 +175,10 @@ priv fn draw_tris<Msg>(k: Ink, mut v: ui.View<Msg>, tris: Vec<blooddraw.core.Tri
 pub fn paint_scene<Msg>(
     mut v: ui.View<Msg>, d: blooddraw.core.Doc, s: blooddraw.core.Scene, g: Glyphs, cam: blooddraw.core.Camera, w: f32, h: f32, look: Look, grid: bool,
 ) {
-    if grid { paint_grid(mut v, cam, w, h, look) }
+    if grid {
+        paint_page(mut v, w, h, look)
+        paint_grid(mut v, cam, w, h, look)
+    }
     for layer in 0..s.layers() {
         let from = s.starts[layer]
         let to = s.starts[layer + 1]
@@ -179,7 +191,7 @@ pub fn paint_scene<Msg>(
             if d.els[ix].kind is .Text && !(it.detail is .Dot) {
                 texts = true
                 if d.els[ix].angle != 0.0 { turned = true }
-            } else { paint_shape(mut ink, mut v, d.els[ix], s, it.detail, cam, look) }
+            } else { paint_shape(mut ink, mut v, d.els[ix], s, it.detail, cam, look, if ix == look.newest { look.sheen } else { DRY }) }
         }
         ink.close(mut v)
         if texts {
@@ -216,7 +228,7 @@ priv fn paint_grid<Msg>(mut v: ui.View<Msg>, cam: blooddraw.core.Camera, w: f32,
     ink.close(mut v)
 }
 
-priv fn paint_shape<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Element, s: blooddraw.core.Scene, detail: blooddraw.core.Detail, cam: blooddraw.core.Camera, look: Look) {
+priv fn paint_shape<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Element, s: blooddraw.core.Scene, detail: blooddraw.core.Detail, cam: blooddraw.core.Camera, look: Look, wet: f32) {
     let alpha = (e.opacity / 100.0).to_f32()
     let stroke = to_ui(if look.dark { e.stroke.dark() } else { e.stroke }, alpha)
     let m = Affine.of(e, cam)
@@ -244,6 +256,16 @@ priv fn paint_shape<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Elem
         draw_segs(mut k, mut v, g.hatch1, m, zoom, bg, caps)
     }
     if detail is .Full { draw_segs(mut k, mut v, g.hatch2, m, zoom, bg, caps) }
+    if e.stroke == blooddraw.core.FRESH && !light {
+        // Red ink is blood. The other colors are ordinary, flat ink.
+        let seed = e.seed % 977
+        // The dark page asks for lighter ink. Blood goes half the way, or it turns to paint.
+        let raw = to_ui(e.stroke, alpha)
+        stroke = ui.Color { r: (stroke.r + raw.r) * 0.5, g: (stroke.g + raw.g) * 0.5, b: (stroke.b + raw.b) * 0.5, a: stroke.a }
+        paint_liquid(mut k, mut v, g.pass1, m, zoom, stroke, wet, seed)
+        paint_liquid(mut k, mut v, g.pass2, m, zoom, stroke, wet, seed + 1)
+        return
+    }
     if light && e.kind is .Freedraw { draw_strided(mut k, mut v, g.pass1, m, zoom, stroke) }
     else { draw_segs(mut k, mut v, g.pass1, m, zoom, stroke, caps) }
     if detail is .Full { draw_segs(mut k, mut v, g.pass2, m, zoom, stroke, caps) }

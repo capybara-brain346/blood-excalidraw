@@ -8,7 +8,7 @@ priv const USAGE: str = "usage: blooddraw [FILE.excalidraw]
        blooddraw FILE.excalidraw --export OUT.svg|OUT.png [--dark] [--no-background]
        blooddraw --bench N [--seconds S]
 options:
-  --light   start on gauze, not in the dark
+  --light   start on a light page
   --dark    export with dark colors
   --perf    show frame times (Cmd+P toggles them)
   --version print the version
@@ -129,6 +129,7 @@ fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdi
     r.font(FACE_HAND, "$fonts/Excalifont.ttf", 0u8)
     r.font(FACE_NORMAL, "$fonts/Nunito.ttf", 0u8)
     r.font(FACE_CODE, "$fonts/ComicShanns.ttf", 0u8)
+    r.font(FACE_UI, "$fonts/OpenMonoKinky.ttf", 0u8)
     let began = std.perf.now_ns()
     let first_frame: u64 = 0
     while r.next(
@@ -176,9 +177,7 @@ fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdi
             r.invalidate(ui.app.MAIN)
         }
         if a.is_flowing() {
-            // The first frame after a rest starts the clock, it does not jump.
-            if now - a.flow.last_ns > 100000000 && a.flow.last_ns > 0 { a.flow.last_ns = now - 8000000 }
-            let _ = a.run_flow(now)
+            a.run_flow(now)
             r.invalidate(ui.app.MAIN)
         }
         a.perf.last_ns = now
