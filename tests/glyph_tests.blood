@@ -1,0 +1,132 @@
+/// Turned glyphs: joined slabs cover the same ink, and coarse cuts get smaller.
+namespace blooddraw
+
+priv fn x_at(e: Edge, y: f64) -> f64 { e.x0 + (e.x1 - e.x0) * (y - e.y0) / (e.y1 - e.y0) }
+
+/// The slow, one-slab-at-a-time triangulation, kept as the oracle.
+priv fn old_slabs(edges: Vec<Edge>) -> Vec<blooddraw.core.Tri> {
+    let ys: Vec<f64> = []
+    for e in edges {
+        ys.push(e.y0)
+        ys.push(e.y1)
+    }
+    ys.sort_by({ a, b => blooddraw.core.f64_cmp(a, b) })
+    let out: Vec<blooddraw.core.Tri> = []
+    for i in 1..std.num.max(ys.len(), 1) {
+        let top = ys[i - 1]
+        let low = ys[i]
+        if low - top < 0.00001 { continue }
+        let mid = (top + low) / 2.0
+        let sides: Vec<Edge> = []
+        for e in edges {
+            if e.y0 < mid && e.y1 > mid { sides.push(e) }
+        }
+        sides.sort_by({ a, b => blooddraw.core.f64_cmp(x_at(a, mid), x_at(b, mid)) })
+        let wind: i64 = 0
+        let from: u64 = 0
+        for k in 0..sides.len() {
+            if wind == 0 { from = k }
+            wind += sides[k].way
+            if wind != 0 { continue }
+            let l = sides[from]
+            let r = sides[k]
+            let a = blooddraw.core.Pt.new(x_at(l, top), top)
+            let b = blooddraw.core.Pt.new(x_at(r, top), top)
+            let c = blooddraw.core.Pt.new(x_at(r, low), low)
+            let d = blooddraw.core.Pt.new(x_at(l, low), low)
+            out.push(blooddraw.core.Tri { a, b, c })
+            out.push(blooddraw.core.Tri { a, b: c, c: d })
+        }
+    }
+    out
+}
+
+priv fn area(ts: Vec<blooddraw.core.Tri>) -> f64 {
+    let s: f64 = 0.0
+    for t in ts {
+        let ax = t.b.x - t.a.x
+        let ay = t.b.y - t.a.y
+        let bx = t.c.x - t.a.x
+        let by = t.c.y - t.a.y
+        s += (ax * by - ay * bx).abs() * 0.5
+    }
+    s
+}
+
+priv fn covers(ts: Vec<blooddraw.core.Tri>, x: f64, y: f64) -> bool {
+    for t in ts {
+        let d1 = (x - t.b.x) * (t.a.y - t.b.y) - (t.a.x - t.b.x) * (y - t.b.y)
+        let d2 = (x - t.c.x) * (t.b.y - t.c.y) - (t.b.x - t.c.x) * (y - t.c.y)
+        let d3 = (x - t.a.x) * (t.c.y - t.a.y) - (t.c.x - t.a.x) * (y - t.a.y)
+        if !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0)) { return true }
+    }
+    false
+}
+
+test "joined slabs cover the same ink as single slabs" (seed: u64, mut t: std.Tape) {
+    assert slabs([]).len() == 0
+    assert slabs([Edge { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, way: 1 }]).len() == 0
+    let same = Edge { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0, way: 1 }
+    // Repeated edges cancel or stack the winding exactly as before.
+    assert slabs([same, same]).len() == old_slabs([same, same]).len()
+    for _ in 0..40u64 {
+        let edges: Vec<Edge> = []
+        let n = t.pick(14)
+        for _ in 0..n {
+            let y0 = t.pick(20).to_f64() * 0.1
+            let y1 = y0 + 0.05 + t.pick(20).to_f64() * 0.1
+            let x0 = t.pick(31).to_f64() * 0.1 - 1.5
+            let x1 = t.pick(31).to_f64() * 0.1 - 1.5
+            let way: i64 = if t.pick(2) == 0 { 1 } else { -1 }
+            edges.push(Edge { x0, y0, x1, y1, way })
+        }
+        if edges.len() > 0 && t.pick(5) == 0 { edges.push(edges[0]) }
+        let old = old_slabs(edges)
+        let new = slabs(edges)
+        assert (area(old) - area(new)).abs() < 0.000001
+        for gy in 0..6u64 {
+            for gx in 0..6u64 {
+                let x = -1.37 + gx.to_f64() * 0.53
+                let y = 0.017 + gy.to_f64() * 0.61
+                assert covers(old, x, y) == covers(new, x, y)
+            }
+        }
+    }
+}
+
+priv fn turned_doc(text: str, size: f64) -> blooddraw.core.Doc {
+    let d = blooddraw.core.Doc.of([
+        blooddraw.core.Element { id: "t", kind: .Text, x: 20.0, y: 20.0, w: 300.0, h: 60.0, angle: 0.4, text: text.clone(), original: text.clone(), font_size: size }
+    ], 3)
+    d
+}
+
+test "turned letters get coarser cuts as the screen size drops" {
+    provide { std.sys.Host } {
+        let d = turned_doc("oo\té日\n", 20.0)
+        let s = blooddraw.core.Scene.new()
+        s.prepare(mut d, blooddraw.core.Camera {}, 1000.0, 800.0)
+        let g = Glyphs.open("assets/fonts")
+        // The same letter at 60, 30 and 20 px on screen.
+        for zoom in [3.0f64, 1.5, 1.0] { g.prepare(d, s, zoom) }
+        // Repeated 'o' is cut once per level; spaces and tabs are skipped; UTF-8 does not split.
+        assert g.letters.len() == 9
+        let .Some(i0) = g.find(.Hand, 111u32, 0) else { assert false; return }
+        let .Some(i1) = g.find(.Hand, 111u32, 1) else { assert false; return }
+        let .Some(i2) = g.find(.Hand, 111u32, 2) else { assert false; return }
+        let l0 = g.letters[i0]
+        let l1 = g.letters[i1]
+        let l2 = g.letters[i2]
+        assert l0.tris.len() > l1.tris.len() && l1.tris.len() >= l2.tris.len() && l2.tris.len() > 0
+        assert l0.sides.len() > l1.sides.len() && l1.sides.len() >= l2.sides.len() && l2.sides.len() > 0
+        assert g.find(.Hand, 0xE9, 2) is .Some(_)
+        assert g.find(.Hand, 0x65E5, 2) is .Some(_)
+        // Empty text cuts nothing.
+        let empty = turned_doc("", 20.0)
+        let s2 = blooddraw.core.Scene.new()
+        s2.prepare(mut empty, blooddraw.core.Camera {}, 1000.0, 800.0)
+        let g2 = Glyphs.open("assets/fonts")
+        g2.prepare(empty, s2, 1.0)
+        assert g2.letters.len() == 0
+    }
+}
