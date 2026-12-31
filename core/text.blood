@@ -24,16 +24,19 @@ priv fn advance(f: Face, b: u8) -> f64 {
     v.to_f64() / 1000.0
 }
 
-/// The width in ems of `s[from..to]`. Characters past ASCII count as 0.6 em, or 1 em from the
+/// The width in ems that byte `b` adds: characters past ASCII count as 0.6 em, or 1 em from the
 /// wide scripts on.
+priv fn byte_ems(f: Face, b: u8) -> f64 {
+    if b < 128 { advance(f, b) }
+    else if b >= 0xE3 { 1.0 }
+    else if b >= 0xC0 { 0.6 }
+    else { 0.0 }
+}
+
+/// The width in ems of `s[from..to]`.
 pub fn text_ems(s: str, from: u64, to: u64, f: Face) -> f64 {
     let w: f64 = 0.0
-    for i in from..to {
-        let b = s.byte(i)
-        if b < 128 { w += advance(f, b) }
-        else if b >= 0xE3 { w += 1.0 }
-        else if b >= 0xC0 { w += 0.6 }
-    }
+    for i in from..to { w += byte_ems(f, s.byte(i)) }
     w
 }
 
