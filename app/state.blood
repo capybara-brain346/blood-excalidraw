@@ -120,6 +120,9 @@ pub fn App.show(mut a: App, move doc: blooddraw.core.Doc, path: str) {
 
 pub fn App.dirty(a: App) -> bool { a.ed.doc.stamp != a.saved }
 
+/// Whether the 500 ms tick still has something to wake the loop for.
+pub fn App.needs_tick(a: App) -> bool { a.perf.shown || a.note != "" || !a.is_safe() }
+
 pub fn App.say(mut a: App, text: str) {
     a.note = text.clone()
     a.note_until = std.perf.now_ns() + 4000000000
@@ -185,8 +188,11 @@ pub fn update(mut a: App, move m: Msg) {
     }
     // A shape that the hand has just let go of is wet.
     if drawing && a.ed.mode is .Idle && a.ed.doc.els.len() >= count && count > 0 {
-        a.flow.wet = a.ed.doc.els.len() - 1
-        a.flow.wet_ns = std.perf.now_ns()
+        let e = a.ed.doc.els[a.ed.doc.els.len() - 1]
+        if e.stroke == blooddraw.core.FRESH && !(e.kind is .Text | .Other) {
+            a.flow.wet = a.ed.doc.els.len() - 1
+            a.flow.wet_ns = std.perf.now_ns()
+        }
     }
     if a.ed.doc.stamp != a.seen {
         a.seen = a.ed.doc.stamp

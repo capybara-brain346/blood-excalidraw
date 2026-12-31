@@ -128,6 +128,78 @@ fn reds(px: Vec<u8>) -> u64 {
     n
 }
 
+priv fn locked_tool(mut a: App, tool: blooddraw.core.Tool) {
+    update(mut a, .Tool { tool })
+    update(mut a, .ToolLock)
+    let t = std.perf.now_ns()
+    a.run_flow(t - 5000000000)
+    a.run_flow(t)
+}
+
+test "only red ink keeps flowing after a shape" {
+    let m = blooddraw.core.Mods {}
+    let a = App.new(blooddraw.core.Doc.new(3), false)
+    locked_tool(mut a, .Rect)
+    drag(mut a, 100.0, 100.0, 300.0, 200.0)
+    assert a.is_flowing()
+
+    let b = App.new(blooddraw.core.Doc.new(3), false)
+    update(mut b, .Style { edit: .Stroke(blooddraw.core.CLOT) })
+    locked_tool(mut b, .Rect)
+    drag(mut b, 100.0, 100.0, 300.0, 200.0)
+    assert !b.is_flowing()
+
+    let c = App.new(blooddraw.core.Doc.new(3), false)
+    c.ed.inked = true
+    locked_tool(mut c, .Text)
+    update(mut c, .Down { x: 100.0, y: 100.0, button: .Left, clicks: 1, mods: m })
+    update(mut c, .Up { x: 100.0, y: 100.0, mods: m })
+    update(mut c, .Text { text: "hi" })
+    update(mut c, .Key { key: .Escape, mods: m })
+    assert c.ed.doc.els[0].stroke == blooddraw.core.FRESH && !c.is_flowing()
+
+    let d = App.new(blooddraw.core.Doc.new(3), false)
+    locked_tool(mut d, .Pencil)
+    drag(mut d, 100.0, 100.0, 300.0, 200.0)
+    assert d.is_flowing()
+}
+
+test "the tick runs only for the overlay, a note or unsaved changes" {
+    provide { std.sys.SystemFs } {
+        let a = App.new(blooddraw.core.Doc.new(9), false)
+        assert !a.needs_tick()
+        a.perf.shown = true
+        assert a.needs_tick()
+        a.perf.shown = false
+        a.say("note")
+        assert a.needs_tick()
+        a.note_until = 0
+        update(mut a, .Tick)
+        assert a.note == "" && !a.needs_tick()
+
+        update(mut a, .Tool { tool: .Rect })
+        drag(mut a, 100.0, 100.0, 300.0, 200.0)
+        assert a.path == "" && a.needs_tick()
+        a.drafted = a.ed.doc.stamp
+        assert !a.needs_tick()
+
+        a.path = "drawing.excalidraw"
+        a.saved = 0
+        assert a.needs_tick()
+        a.saved = a.ed.doc.stamp
+        assert !a.needs_tick()
+
+        // A save that fails leaves the drawing dirty, so the tick must go on.
+        a.saved = 0
+        assert !write_doc(mut a, "/tmp/blooddraw-no-such-dir-idle/x.excalidraw")
+        assert a.needs_tick()
+
+        a.perf.shown = true
+        a.saved = a.ed.doc.stamp
+        assert a.needs_tick()
+    }
+}
+
 test "turned text is painted turned" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let a = App.new(blooddraw.core.Doc.new(5), false)

@@ -141,7 +141,7 @@ fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdi
                 theme: if s.dark { .Dark } else { .Light }
             })
             sh.on_change { info => Msg.Window { w: info.w, h: info.h, focused: info.focused } }
-            sh.every("tick", std.time.millis(500), Msg.Tick)
+            if s.needs_tick() { sh.every("tick", std.time.millis(500), Msg.Tick) }
             if s.bench_len > 0 || s.is_flowing() { sh.frame() }
         },
         { (_id: ui.app.Main, s: App, mut v: ui.View<Msg>) -> () => draw(s, mut v) },
