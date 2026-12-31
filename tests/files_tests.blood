@@ -53,3 +53,63 @@ test "five real drawings survive a load and a save" {
         }
     }
 }
+
+test "a failed autosave waits before trying again, then recovers" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let t = std.test.TempDir.with_prefix("autosave")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path().clone()
+        let a = App.new(blooddraw.core.Doc.new(11), false)
+        a.path = "$root/gone/drawing.excalidraw"
+        a.saved = a.ed.doc.stamp + 1
+        a.changed_ns = 0
+        autosave(mut a, false)
+        assert !exists(a.path) && a.note == "Could not save drawing.excalidraw"
+        let when = a.failed_ns
+        let note = a.note_until
+        // Many window events inside the wait do not try again.
+        for _ in 0..50u64 { autosave(mut a, false) }
+        assert a.failed_ns == when && a.note_until == note
+        // The folder is back and the wait has passed.
+        std.sys.Fs.create_dir("$root/gone")?
+        a.failed_ns = 1
+        autosave(mut a, false)
+        assert exists(a.path) && !a.dirty() && a.failed_ns == 0
+        // `now` ignores the wait.
+        a.path = "$root/later/other.excalidraw"
+        a.saved = a.ed.doc.stamp + 1
+        autosave(mut a, false)
+        assert !exists(a.path) && a.failed_ns > 0
+        std.sys.Fs.create_dir("$root/later")?
+        autosave(mut a, true)
+        assert exists(a.path) && !a.dirty()
+        // Opening another drawing clears the wait.
+        a.path = "$root/third/third.excalidraw"
+        a.saved = a.ed.doc.stamp + 1
+        autosave(mut a, false)
+        assert a.failed_ns > 0
+        a.show(blooddraw.core.Doc.new(5), "")
+        assert a.failed_ns == 0
+    }
+}
+
+test "a failed draft autosave waits before trying again, then recovers" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let t = std.test.TempDir.with_prefix("autosave-draft")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root = t.path().clone()
+        std.sys.Env.Test.set("HOME", "$root/home")
+        let a = App.new(blooddraw.core.Doc.new(11), false)
+        a.drafted = a.ed.doc.stamp + 1
+        a.changed_ns = 0
+        autosave(mut a, false)
+        assert !exists(draft_path()) && a.failed_ns > 0
+        let when = a.failed_ns
+        for _ in 0..50u64 { autosave(mut a, false) }
+        assert a.failed_ns == when
+        std.sys.Fs.create_dir("$root/home")?
+        a.failed_ns = 1
+        autosave(mut a, false)
+        assert exists(draft_path()) && a.drafted == a.ed.doc.stamp && a.failed_ns == 0
+    }
+}
