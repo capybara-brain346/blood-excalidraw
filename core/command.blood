@@ -495,7 +495,7 @@ pub fn Editor.restyle(mut ed: Editor, s: StyleEdit) {
 priv fn apply_style(mut ed: Editor, i: u64, s: StyleEdit) {
     let kind = ed.doc.els[i].kind
     if s is .FontSize(_) | .Font(_) | .TextAlign(_) {
-        let t = if kind is .Text { i } else { label_of(ed.doc, i) ?? ed.doc.els.len() }
+        let t = if kind is .Text { i } else { ed.doc.label_at(i) ?? ed.doc.els.len() }
         if t >= ed.doc.els.len() { return }
         ed.doc.edit(t)
         match s {
@@ -511,7 +511,7 @@ priv fn apply_style(mut ed: Editor, i: u64, s: StyleEdit) {
     match s {
         .Stroke(c) => {
             ed.doc.els[i].stroke = c
-            if label_of(ed.doc, i) is .Some(t) {
+            if ed.doc.label_at(i) is .Some(t) {
                 ed.doc.edit(t)
                 ed.doc.els[t].stroke = c
             }
@@ -523,7 +523,7 @@ priv fn apply_style(mut ed: Editor, i: u64, s: StyleEdit) {
         .Rough(r) => ed.doc.els[i].roughness = r
         .Opacity(o) => {
             ed.doc.els[i].opacity = o
-            if label_of(ed.doc, i) is .Some(t) {
+            if ed.doc.label_at(i) is .Some(t) {
                 ed.doc.edit(t)
                 ed.doc.els[t].opacity = o
             }

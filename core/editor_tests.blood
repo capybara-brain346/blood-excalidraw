@@ -391,3 +391,50 @@ test "words are clot until a hand chooses an ink" {
     ed.finish_text()
     assert ed.doc.els[j].stroke == blue && ed.doc.els[j + 1].stroke == blue
 }
+
+priv fn labels_agree(mut d: Doc) {
+    for i in 0..d.els.len() { assert d.label_at(i) == label_of(d, i) }
+}
+
+test "the label index agrees with a scan through edits" {
+    let ed = stage()
+    let _ = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(300.0, 200.0))
+    let _ = draw(mut ed, .Rect, Pt.new(400.0, 100.0), Pt.new(600.0, 200.0))
+    let _ = draw(mut ed, .Rect, Pt.new(700.0, 100.0), Pt.new(900.0, 200.0))
+    ed.edit_label(0)
+    ed.text("one")
+    ed.finish_text()
+    ed.pick_none()
+    ed.edit_label(2)
+    ed.text("two")
+    ed.finish_text()
+    let back = load(save(ed.doc), 3) catch {
+        LoadError.NotJson { .. } => Doc.new(3)
+        LoadError.NotExcalidraw => Doc.new(3)
+    }
+    assert back.els.len() == 5
+    labels_agree(mut back)
+    let ed2 = Editor.new(move back)
+    ed2.run(.SelectAll)
+    ed2.run(.Duplicate)
+    labels_agree(mut ed2.doc)
+    ed2.run(.Undo)
+    labels_agree(mut ed2.doc)
+    ed2.run(.Redo)
+    labels_agree(mut ed2.doc)
+    ed2.run(.Delete)
+    labels_agree(mut ed2.doc)
+    ed2.pick_none()
+    ed2.doc.els[0].picked = true
+    ed2.run(.Front)
+    labels_agree(mut ed2.doc)
+    ed2.pick_none()
+    let bare: u64 = 0
+    for i in 0..ed2.doc.els.len() {
+        if ed2.doc.els[i].kind is .Rect && label_of(ed2.doc, i) is .None { bare = i }
+    }
+    ed2.edit_label(bare)
+    ed2.text("new")
+    ed2.finish_text()
+    labels_agree(mut ed2.doc)
+}
