@@ -77,6 +77,8 @@ pub struct App {
     /// Whether the draft file holds this drawing and not an earlier one.
     pub owns_draft: bool = false
     pub changed_ns: u64 = 0
+    /// When the last automatic save failed, or 0.
+    pub failed_ns: u64 = 0
     pub seen: u64 = 0
     pub wishes: Vec<Wish> = []
     pub note: str = ""
@@ -111,6 +113,7 @@ pub fn App.show(mut a: App, move doc: blooddraw.core.Doc, path: str) {
     a.saved = a.ed.doc.stamp
     a.seen = a.saved
     a.drafted = a.saved
+    a.failed_ns = 0
     a.ed.zoom_to_fit()
     a.prepare()
 }
