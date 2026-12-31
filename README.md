@@ -10,18 +10,18 @@ A hand-drawn whiteboard in the style of Excalidraw. It is one native program, wr
 macOS 15 or later on Apple Silicon, and Linux on x64 or ARM64:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/capybara-brain346/blood-excalidraw/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/capybara-brain346/blooddraw/main/install.sh | sh
 ```
 
 Windows 10 or 11, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/capybara-brain346/blood-excalidraw/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/capybara-brain346/blooddraw/main/install.ps1 | iex
 ```
 
 Run the command again to update. Each file is checked against `SHA256SUMS.txt` before it is installed.
 You can also download the files from the
-[releases page](https://github.com/capybara-brain346/blood-excalidraw/releases/latest):
+[releases page](https://github.com/capybara-brain346/blooddraw/releases/latest):
 
 | System | File | Needs |
 |---|---|---|
@@ -43,7 +43,7 @@ You need macOS 15 or later on Apple Silicon, and Xcode Command Line Tools 16.3 o
 ```sh
 xcode-select --install                               # skip this if you have the tools
 curl -fsSL https://blood-lang.org/install.sh | sh    # installs Blood
-cd blood-excalidraw
+cd blooddraw
 blood build blooddraw.main -o blooddraw
 ./blooddraw                                          # a new drawing
 cp tests/fixtures/neural-search-qa.excalidraw sample.excalidraw    # it saves itself, so use a copy
