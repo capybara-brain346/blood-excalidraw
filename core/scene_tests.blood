@@ -36,7 +36,7 @@ test "whatever overlaps is painted in z-order" (seed: u64, mut t: std.Tape) {
 }
 
 test "panning, zooming and moving never rebuild strokes" {
-    let d = sample_doc(200, 3)
+    let d = sample_doc(200, 3, false)
     let s = Scene.new()
     s.prepare(mut d, Camera {}, 4000.0, 3000.0)
     assert s.rebuilt > 100
@@ -51,7 +51,7 @@ test "panning, zooming and moving never rebuild strokes" {
 }
 
 test "only what is on screen is drawn" {
-    let d = sample_doc(400, 3)
+    let d = sample_doc(400, 3, false)
     let s = Scene.new()
     s.prepare(mut d, Camera {}, 400.0, 300.0)
     assert s.items.len() > 0 && s.items.len() < 30
@@ -81,8 +81,18 @@ test "SVG export is well formed and escapes text" {
         Element { id: "b", kind: .Text, x: 10.0, y: 10.0, w: 50.0, h: 25.0, text: "a < b & c\nd", opacity: 50.0 },
     ], 1)
     let s = Scene.new()
-    let out = svg(mut d, mut s, ExportOptions {})
+    let out = svg(mut d, ExportOptions {})
     assert std.text.contains(out, "a &lt; b &amp; c")
     assert std.text.contains(out, "viewBox=\"0 0 124 74\"")
     assert std.text.ends_with(out, "</svg>\n")
+}
+
+test "the crowded benchmark has every shape on the screen" {
+    let d = sample_doc(5000, 3, true)
+    d.refresh()
+    let b = d.boxes[0]
+    for x in d.boxes { b = b.join(x) }
+    let s = Scene.new()
+    s.prepare(mut d, Camera.fit(b, 1280.0, 800.0, 20.0, 1.0), 1280.0, 800.0)
+    assert s.items.len() == 5000
 }

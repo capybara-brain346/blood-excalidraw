@@ -22,6 +22,8 @@ pub struct Scene {
     /// `items[starts[k]..starts[k + 1]]` is layer `k`.
     pub starts: Vec<u64> = []
     pub rebuilt: u64 = 0
+    /// Strokes are built here. The cache gets a copy that is no bigger than it has to be.
+    priv draft: Geo = Geo {}
     priv found: Vec<Item> = []
     priv tiles: Vec<u32> = []
 }
@@ -49,7 +51,10 @@ pub fn Scene.geo_slot(mut s: Scene, mut e: Element) -> u64 {
     }
     let k = e.slot.to_u64()
     if s.geos[k].rev != e.rev {
-        s.geos[k].build(e)
+        s.draft.build(e)
+        // Only the SVG writer reads the polygon, and it builds its own strokes.
+        s.draft.fill_poly.clear()
+        s.geos[k] = s.draft.clone()
         s.rebuilt += 1
     }
     k

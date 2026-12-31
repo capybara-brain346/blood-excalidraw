@@ -148,3 +148,15 @@ test "turned text is painted turned" {
         assert ink0 > 100 && ink1 * 2 > ink0 && ink1 < ink0 * 2
     }
 }
+
+test "a small shape joins only the pieces that look like one straight line" {
+    let segs: Vec<blooddraw.core.Seg> = [
+        blooddraw.core.Seg { x0: 0.0, y0: 0.0, cx: 5.0, cy: 1.0, x1: 10.0, y1: 0.0, half_w: 1.0, line: false }
+        blooddraw.core.Seg { x0: 10.0, y0: 0.0, cx: 15.0, cy: 0.0, x1: 20.0, y1: 0.0, half_w: 1.0, line: true }
+        blooddraw.core.Seg { x0: 20.0, y0: 0.0, cx: 20.0, cy: 5.0, x1: 20.0, y1: 10.0, half_w: 1.0, line: true }
+    ]
+    let small = Affine { a: 0.1, b: 0.0, tx: 0.0, ty: 0.0 }
+    let full = Affine { a: 1.0, b: 0.0, tx: 0.0, ty: 0.0 }
+    assert is_flat(segs, 0, 2, small) && !is_flat(segs, 0, 2, full)
+    assert !is_flat(segs, 0, 3, small)
+}

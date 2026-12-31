@@ -56,6 +56,7 @@ them in another place, set `BLOODDRAW_FONTS`.
 ```sh
 blooddraw FILE --export OUT.svg          # or OUT.png; add --dark or --no-background
 blooddraw --bench 10000                  # a scripted camera tour with frame times
+blooddraw --bench 10000 --crowded        # the same with all the shapes on the screen at once
 blood test .                             # all tests; the picture tests use the GPU
 ```
 
@@ -117,8 +118,16 @@ Where there is blood, it is a lit liquid. A fragment shader works it out for eac
 - Ink in any other color is flat. So is red ink in an SVG file, which has no shaders. PNG has the light.
 - The file keeps the true colors, so Excalidraw shows them on its own page.
 
-Blood's `ui` package has no way to add a shader. `vendor/ui` is a copy of it from v0.0.28 with one
-change: the stroke shader has four more kinds. `vendor/ui/blood.shader` is the source, and
+Blood's `ui` package has no way to add a shader. `vendor/ui` is a copy of it from v0.0.28 with
+these changes, each marked "BloodDraw" in the code:
+
+- The stroke shader has four more kinds.
+- A canvas with 256 strokes or more takes one draw band, not a search for each stroke.
+- On the Mac, a stroke is drawn in a tight box along its length, and the letter cache starts over before
+  it is full.
+- The precompiled Mac shaders are gone. They did not match the changed source, so nothing used them.
+
+`vendor/ui/blood.shader` is the source, and
 `tools/shader.py` writes it into the Vulkan, Metal and Direct3D files. The tests, the examples and the
 Android, web and terminal parts are left out of the copy.
 
@@ -150,7 +159,8 @@ Android, web and terminal parts are left out of the copy.
 - Pan, zoom and move never build strokes again. They only change the camera or an offset.
 - The GPU paints all fills, then all strokes, then all text. `core/scene.blood` puts shapes that
   overlap on different layers, so the z-order stays correct with few draw calls.
-- Shapes under 8 points are one line. Shapes under 40 points lose the second pen pass.
+- Shapes under 8 points are one line. Shapes under 40 points lose the second pen pass, and pieces of
+  them that make a straight line are drawn as one.
 - `app/wet.blood` fills the instances of the blood shader and keeps the time of its motion.
 - `app/glyphs.blood` cuts letters into triangles for turned text, because the `ui` package turns
   text only on Android.

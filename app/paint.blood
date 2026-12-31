@@ -150,6 +150,50 @@ priv fn draw_segs<Msg>(mut k: Ink, mut v: ui.View<Msg>, segs: Vec<blooddraw.core
     }
 }
 
+/// How far, in points, a joined line may lie from the pieces it stands for.
+priv const LOOSE: f32 = 0.2
+
+priv fn is_near(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> bool {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let t = std.f32.clamp(((p.0 - a.0) * dx + (p.1 - a.1) * dy) / std.f32.max(dx * dx + dy * dy, 1.0e-6), 0.0, 1.0)
+    let ex = a.0 + t * dx - p.0
+    let ey = a.1 + t * dy - p.1
+    ex * ex + ey * ey <= LOOSE * LOOSE
+}
+
+/// Whether one straight line can stand for `segs[from..to]` on screen.
+priv fn is_flat(segs: Vec<blooddraw.core.Seg>, from: u64, to: u64, m: Affine) -> bool {
+    let a = m.at(segs[from].x0, segs[from].y0)
+    let b = m.at(segs[to - 1].x1, segs[to - 1].y1)
+    for i in from..to {
+        let s = segs[i]
+        if !s.line && !is_near(m.at(s.cx, s.cy), a, b) { return false }
+        if i + 1 == to { break }
+        let n = segs[i + 1]
+        if (s.x1 - n.x0).abs() + (s.y1 - n.y0).abs() > 0.02 || s.half_w != n.half_w || !is_near(m.at(s.x1, s.y1), a, b) { return false }
+    }
+    true
+}
+
+/// `draw_segs` for a small shape: pieces that make a straight line at this size become one.
+priv fn draw_joined<Msg>(mut k: Ink, mut v: ui.View<Msg>, segs: Vec<blooddraw.core.Seg>, m: Affine, zoom: f32, ink: ui.Color, caps: u32) {
+    let i: u64 = 0
+    while i < segs.len() {
+        let s = segs[i]
+        let to = i + 1
+        while to < segs.len() && to < i + 8 && is_flat(segs, i, to + 1, m) { to += 1 }
+        let line = to > i + 1 || s.line || is_flat(segs, i, to, m)
+        let (x0, y0) = m.at(s.x0, s.y0)
+        let (x1, y1) = m.at(segs[to - 1].x1, segs[to - 1].y1)
+        let (cx, cy) = if line { ((x0 + x1) * 0.5, (y0 + y1) * 0.5) } else { m.at(s.cx, s.cy) }
+        let hw = s.half_w * zoom
+        let thin = std.f32.min(hw / MIN_HALF, 1.0)
+        k.stroke(mut v, x0, y0, cx, cy, x1, y1, std.f32.max(hw, MIN_HALF), line, caps, ink.with_alpha(ink.a * thin))
+        i = to
+    }
+}
+
 /// A pencil stroke has far more points than a small picture of it can show: joins them four by four.
 priv fn draw_strided<Msg>(mut k: Ink, mut v: ui.View<Msg>, segs: Vec<blooddraw.core.Seg>, m: Affine, zoom: f32, ink: ui.Color) {
     let i: u64 = 0
@@ -252,6 +296,8 @@ priv fn paint_shape<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Elem
         let (x0, y0) = m.at(w * (0.5 - part), h * 0.5)
         let (x1, y1) = m.at(w * (0.5 + part), h * 0.5)
         k.stroke(mut v, x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1, h * part * zoom, true, 0u32, bg.with_alpha(bg.a * 0.5))
+    } else if light {
+        draw_joined(mut k, mut v, g.hatch1, m, zoom, bg, caps)
     } else {
         draw_segs(mut k, mut v, g.hatch1, m, zoom, bg, caps)
     }
@@ -267,6 +313,7 @@ priv fn paint_shape<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Elem
         return
     }
     if light && e.kind is .Freedraw { draw_strided(mut k, mut v, g.pass1, m, zoom, stroke) }
+    else if light { draw_joined(mut k, mut v, g.pass1, m, zoom, stroke, caps) }
     else { draw_segs(mut k, mut v, g.pass1, m, zoom, stroke, caps) }
     if detail is .Full { draw_segs(mut k, mut v, g.pass2, m, zoom, stroke, caps) }
 }

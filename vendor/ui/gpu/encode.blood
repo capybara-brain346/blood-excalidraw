@@ -521,6 +521,12 @@ fn quad_reach(st: ui.Style, focus: bool) -> f32 {
 }
 
 priv const BAND_BOX_CAP: u64 = 16u64
+
+/// BloodDraw: a canvas with this many strokes or triangles takes one band as a whole, as if it covered
+/// everything. That never breaks the order, and the search in `LayerBand.place` runs once, not for
+/// each stroke. The caller has already sorted what overlaps into its own canvases.
+priv const WHOLE_CANVAS: u64 = 256u64
+priv const WHOLE_REACH: f32 = 1.0e6
 const RANK_QUAD: u8 = 0u8
 const RANK_TRI: u8 = 1u8
 const RANK_IMAGE: u8 = 2u8
@@ -576,6 +582,9 @@ priv struct DrawBands {
     focus_end: u64 = 0u64
     focus_fade_end: u64 = 0u64
     mark_cur: u64 = 0u64
+    /// The node of the last base triangle, and whether it has enough of them for one shared band.
+    tri_node: u64 = std.u64.MAX
+    tri_whole: bool = false
 }
 
 /// Magic tag in `TextRun.clip` lane 0 of a zero-size, transparent locale marker run
@@ -738,6 +747,9 @@ priv fn push_shifted_strokes(src: Vec<StrokeInst>, rec: ui.canvas.Rec, shown: ui
     let node = rec.node.to_u64()
     if node >= shown.presented.len() { return }
     let at = shown.presented[node]
+    let whole = !rec.overlay && rec.to.to_u64() >= rec.from.to_u64() + WHOLE_CANVAS
+    let placed = false
+    let whole_band: u32 = 0u32
     for i in rec.from.to_u64()..rec.to.to_u64() {
         let stroke = src[i]
         // A curve can extend outside its canvas. Test its padded control
@@ -748,7 +760,13 @@ priv fn push_shifted_strokes(src: Vec<StrokeInst>, rec: ui.canvas.Rec, shown: ui
         if ui.canvas.in_clip(stroke, at.x, at.y, clip) {
             let is_ov = ui.canvas.stroke_is_overlay(stroke)
             let valid_clip = raw_ix == ui.engine.NO_CLIP || ix < bands.clip_n
-            let band: u32 = if valid_clip {
+            let band: u32 = if whole && !is_ov {
+                if !placed {
+                    whole_band = LayerBand.place(mut bands.base, RANK_STROKE, -WHOLE_REACH, -WHOLE_REACH, WHOLE_REACH, WHOLE_REACH)
+                    placed = true
+                }
+                whole_band
+            } else if valid_clip {
                 let (lo_x, lo_y, hi_x, hi_y) = ui.canvas.stroke_bounds(stroke, at.x, at.y)
                 band_place_aabb(mut bands, is_ov, RANK_STROKE, lo_x, lo_y, hi_x, hi_y, resolve_band_clip(raw_ix, clip))
             } else {
@@ -805,7 +823,7 @@ priv fn tri_node_at(shown: ui.engine.Shown, idx: u64) -> u64 {
 /// window-space clip slots and are not re-interned on post-projection mutations.
 @inline
 @budget(max_heap_allocs: 0)
-priv fn push_banded_tri(raw: ui.engine.TriInst, node: u64, shown: ui.engine.Shown, mut bands: DrawBands, mut fb: FrameBuffers) {
+priv fn push_banded_tri(raw: ui.engine.TriInst, node: u64, whole: bool, shown: ui.engine.Shown, mut bands: DrawBands, mut fb: FrameBuffers) {
     if node >= shown.presented.len() { return }
     let cix = std.simd.u32x4.to_array(raw.meta)[0u64]
     let ix = cix.to_u64()
@@ -816,7 +834,9 @@ priv fn push_banded_tri(raw: ui.engine.TriInst, node: u64, shown: ui.engine.Show
         if !ui.canvas.tri_in_clip(raw, at.x, at.y, tclip) { return }
         let t = ui.canvas.tri_shifted(raw, at.x, at.y)
         let is_ov = ui.canvas.tri_is_overlay(t)
-        let band: u32 = if valid_clip {
+        let band: u32 = if whole && !is_ov {
+            LayerBand.place(mut bands.base, RANK_TRI, -WHOLE_REACH, -WHOLE_REACH, WHOLE_REACH, WHOLE_REACH)
+        } else if valid_clip {
             let ta = std.simd.f32x2.to_array(t.a)
             let tb = std.simd.f32x2.to_array(t.b)
             let tc = std.simd.f32x2.to_array(t.c)
@@ -845,14 +865,18 @@ priv fn emit_tris_before(shown: ui.engine.Shown, limit_node: u64, mut bands: Dra
         if node >= limit_node { break }
         let t = shown.tris[bands.tri_cur]
         bands.tri_cur += 1u64
-        push_banded_tri(t, node, shown, mut bands, mut fb)
+        if node != bands.tri_node {
+            bands.tri_node = node
+            bands.tri_whole = tri_node_at(shown, bands.tri_cur + WHOLE_CANVAS - 1u64) == node
+        }
+        push_banded_tri(t, node, bands.tri_whole, shown, mut bands, mut fb)
     }
     while bands.ov_tri_cur < shown.tris.len() {
         let node = tri_node_at(shown, bands.ov_tri_cur)
         if node >= limit_node { break }
         let t = shown.tris[bands.ov_tri_cur]
         bands.ov_tri_cur += 1u64
-        push_banded_tri(t, node, shown, mut bands, mut fb)
+        push_banded_tri(t, node, false, shown, mut bands, mut fb)
     }
 }
 

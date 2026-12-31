@@ -157,40 +157,30 @@ priv fn pick(mut ed: Editor, i: u64, on: bool) {
 }
 
 /// The world box and turn of the selection frame, without its screen padding.
-pub fn Editor.frame(ed: Editor) -> Option<(Aabb, f64)> {
-    let count: u64 = 0
-    let last: u64 = 0
-    let b = Aabb { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
-    for i in 0..ed.doc.els.len() {
-        if ed.doc.els[i].picked {
-            let k = ed.doc.els[i].bounds()
-            b = if count == 0 { k } else { b.join(k) }
-            count += 1
-            last = i
-        }
-    }
-    if count == 0 { return .None }
-    if count == 1 { return .Some((ed.doc.els[last].frame(), ed.doc.els[last].angle)) }
+pub fn Editor.frame(ed: Editor) -> Option<(Aabb, f64)> { ed.frame_of(ed.picked()) }
+
+/// `frame` for a selection that `picked` has already found: the search reads the whole drawing.
+pub fn Editor.frame_of(ed: Editor, picks: Vec<u64>) -> Option<(Aabb, f64)> {
+    if picks.len() == 0 { return .None }
+    let first = ed.doc.els[picks[0]]
+    if picks.len() == 1 { return .Some((first.frame(), first.angle)) }
+    let b = first.bounds()
+    for i in picks { b = b.join(ed.doc.els[i].bounds()) }
     .Some((b, 0.0))
 }
 
 /// The only picked element, if there is exactly one.
-pub fn Editor.single(ed: Editor) -> Option<u64> {
-    let found: Option<u64> = .None
-    for i in 0..ed.doc.els.len() {
-        if ed.doc.els[i].picked {
-            if found is .Some(_) { return .None }
-            found = .Some(i)
-        }
-    }
-    found
-}
+pub fn Editor.single(ed: Editor) -> Option<u64> { only_one(ed.picked()) }
+
+pub fn only_one(picks: Vec<u64>) -> Option<u64> { if picks.len() == 1 { .Some(picks[0]) } else { .None } }
 
 /// The handles on screen now, with their screen positions.
-pub fn Editor.handles(ed: Editor) -> Vec<(Handle, Pt)> {
+pub fn Editor.handles(ed: Editor) -> Vec<(Handle, Pt)> { ed.handles_of(ed.picked()) }
+
+pub fn Editor.handles_of(ed: Editor, picks: Vec<u64>) -> Vec<(Handle, Pt)> {
     let out: Vec<(Handle, Pt)> = []
     if !(ed.tool is .Select) || ed.is_editing() { return out }
-    let only = ed.single()
+    let only = only_one(picks)
     let boxed = true
     if only is .Some(i) {
         let e = ed.doc.els[i]
@@ -212,7 +202,7 @@ pub fn Editor.handles(ed: Editor) -> Vec<(Handle, Pt)> {
         }
     }
     if !boxed { return out }
-    let .Some((b, angle)) = ed.frame() else { return out }
+    let .Some((b, angle)) = ed.frame_of(picks) else { return out }
     let pad = FRAME_PX / ed.cam.zoom
     let c = b.center()
     let hw = b.w() / 2.0 + pad

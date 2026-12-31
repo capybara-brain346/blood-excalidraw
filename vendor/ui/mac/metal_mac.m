@@ -40,7 +40,6 @@
 #include "shaders_msl.h"
 #if TARGET_OS_OSX
 #import <CommonCrypto/CommonDigest.h>
-#include "shaders_metallib.inc"
 #endif
 
 #define RING_COUNT        3
@@ -570,6 +569,8 @@ struct UiMetal {
     AtlasPacker                glyph_pack;
     AtlasPacker                color_pack;
     AtlasEntry                 glyph_map[GLYPH_HASH_SIZE];
+    uint32_t                   glyph_map_n;    // Used entries.
+    uint32_t                   glyph_map_seen; // `glyph_map_n` when the last frame began.
     CachedFont                 fonts[FONT_CACHE_SIZE];
     FaceSlot                   faces[FACE_SLOTS];
     Label                      labels[LABEL_SETS][LABEL_WAYS];
@@ -3279,6 +3280,7 @@ miss:;
     if (gw <= 0 || gh <= 0 || bb.size.width <= 0.0 || bb.size.height <= 0.0) {
         m->glyph_map[idx] = (AtlasEntry){ .key = key, .used = true };
         m->glyph_map_has_entries = true;
+        m->glyph_map_n++;
         return &m->glyph_map[idx];
     }
     if (gw > GLYPH_MAX_PX || gh > GLYPH_MAX_PX) goto fallback;
@@ -3385,6 +3387,7 @@ miss:;
     if (trim_t == trim_b) {
         m->glyph_map[idx] = (AtlasEntry){ .key = key, .used = true };
         m->glyph_map_has_entries = true;
+        m->glyph_map_n++;
         return &m->glyph_map[idx];
     }
     while (trim_b > trim_t && !glyph_row_has_ink(scratch + (size_t)(trim_b - 1) * scratch_stride, gw, bpp)) trim_b--;
@@ -3488,6 +3491,7 @@ miss:;
         .used = true, .texture = texture,
     };
     m->glyph_map_has_entries = true;
+    m->glyph_map_n++;
     return &m->glyph_map[idx];
 
 fallback:
@@ -5684,26 +5688,10 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
     return p->state[pass] != nil;
 }
 
-// No file or driver-cache prerequisite. A source edit made before regeneration, or
-// a device that rejects the offline library, takes the same MSL path as live reload.
+// BloodDraw: the shaders are changed, so the precompiled library of upstream `ui` does not apply and is
+// left out. This takes the same MSL path as live reload.
 static bool open_ui_pipelines(UiMetal *m, char *diag, size_t cap) {
     UiMetalPipelines *p = &m->pipelines;
-#if TARGET_OS_OSX
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    _Static_assert(sizeof(ui_metallib_source_hash) == sizeof(digest) + 1, "Metal source digest size");
-    CC_SHA256(ui_shaders_msl, sizeof(ui_shaders_msl) - 1, digest);
-    if (memcmp(digest, ui_metallib_source_hash, sizeof(digest)) == 0) {
-        // Static bytes outlive the library; the empty destructor avoids a copy.
-        dispatch_data_t data = dispatch_data_create(ui_metallib, sizeof(ui_metallib), NULL, ^{});
-        if (data) p->library = [m->device newLibraryWithData:data error:NULL];
-        if (p->library && build_pipeline(p, PIPE_QUAD, diag, cap)) {
-#ifdef UI_METAL_TEST
-            m->used_metallib = true;
-#endif
-            return true;
-        }
-    }
-#endif
     p->library = source_library(m->device, ui_shaders_msl, sizeof(ui_shaders_msl) - 1, diag, cap);
     return p->library && build_pipeline(p, PIPE_QUAD, diag, cap);
 }
@@ -6581,6 +6569,20 @@ static inline uint64_t atlas_reset_remaining_ns(const UiMetal *m) {
     return elapsed >= ATLAS_RESET_COOLDOWN_NS ? 0uLL : (ATLAS_RESET_COOLDOWN_NS - elapsed);
 }
 
+// BloodDraw: a long zoom asks for each letter at many sizes. Starting the cache over once it is
+// nearly full, and before the frame draws, keeps missing-glyph boxes off the screen. A full cache that
+// gets no new glyphs is left alone.
+static bool glyph_cache_nearly_full(UiMetal *m) {
+    bool grew = m->glyph_map_n != m->glyph_map_seen;
+    m->glyph_map_seen = m->glyph_map_n;
+    if (!grew) return false;
+    return (m->atlas_size >= ATLAS_MAX_SIZE &&
+            (uint32_t)m->glyph_pack.sy + m->glyph_pack.sh > ATLAS_MAX_SIZE / 8u * 7u) ||
+           m->glyph_map_n > GLYPH_HASH_SIZE / 4u * 3u ||
+           m->large_glyph_count > LARGE_GLYPH_CAP / 4u * 3u ||
+           m->large_glyph_bytes > LARGE_GLYPH_BYTES / 4u * 3u;
+}
+
 static inline bool atlas_reset_ready(const UiMetal *m) {
     return atlas_reset_remaining_ns(m) == 0uLL;
 }
@@ -6801,6 +6803,8 @@ static void reset_glyph_atlas_idle(UiMetal *m, uint32_t atlas_reasons, bool use_
     m->atlas_prev = nil;
     m->color_atlas_prev = nil;
     memset(m->glyph_map, 0, sizeof(m->glyph_map));
+    m->glyph_map_n = 0u;
+    m->glyph_map_seen = 0u;
     m->glyph_map_has_entries = false;
     atlas_packer_reset(&m->glyph_pack, 1u);
     atlas_packer_reset(&m->color_pack, 1u);
@@ -6909,7 +6913,8 @@ uint64_t ui_metal_render_frame(
         if (++m->glyph_frame_seq == 0uLL) m->glyph_frame_seq = 1uLL;
         // Offscreen renders bypass the wall-clock cooldown so rapid headless frames reclaim stale
         // glyphs immediately; live onscreen presentation keeps ATLAS_RESET_COOLDOWN_NS.
-        if (m->atlas_overflowed && (use_offscreen || atlas_reset_ready(m))) {
+        bool nearly_full = !use_offscreen && glyph_cache_nearly_full(m);
+        if ((m->atlas_overflowed || nearly_full) && (use_offscreen || atlas_reset_ready(m))) {
             m->atlas_overflowed = false;
             atomic_fetch_or_explicit(&m->atlas_reset_bits, ATLAS_RESET_OVERFLOW, memory_order_release);
         }

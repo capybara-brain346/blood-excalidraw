@@ -85,7 +85,7 @@ pub fn export_box(mut d: Doc, o: ExportOptions) -> Option<Aabb> {
 priv fn paint(c: Color, dark: bool) -> str { (if dark { c.dark() } else { c }).css() }
 
 /// The whole drawing as an SVG file.
-pub fn svg(mut d: Doc, mut s: Scene, o: ExportOptions) -> str {
+pub fn svg(mut d: Doc, o: ExportOptions) -> str {
     let b = export_box(mut d, o) ?? Aabb.new(0.0, 0.0, 100.0, 100.0)
     let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 "
     push_xy(mut out, b.w(), b.h())
@@ -96,6 +96,8 @@ pub fn svg(mut d: Doc, mut s: Scene, o: ExportOptions) -> str {
     out.push("\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n")
     out.push("<!-- made with BloodDraw -->\n")
     if o.background { out.push("<rect width=\"100%\" height=\"100%\" fill=\"${paint(d.bg, o.dark)}\"/>\n") }
+    // One set of strokes at a time: a big drawing would fill the memory with all of them.
+    let g = Geo {}
     for i in 0..d.els.len() {
         if o.only_picked && !d.els[i].picked { continue }
         if d.els[i].kind is .Text {
@@ -103,8 +105,8 @@ pub fn svg(mut d: Doc, mut s: Scene, o: ExportOptions) -> str {
             continue
         }
         if d.els[i].kind is .Other { continue }
-        let k = s.geo_slot(mut d.els[i])
-        shape_svg(mut out, d.els[i], s.geos[k], b, d.bg, o.dark)
+        g.build(d.els[i])
+        shape_svg(mut out, d.els[i], g, b, d.bg, o.dark)
     }
     out.push("</svg>\n")
     out

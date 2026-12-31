@@ -12,20 +12,23 @@ mkdir -p "$out/assets" "$out/licenses" dist
 
 if [ "$target" != macos-arm64 ]; then export PATH="/usr/lib/llvm-19/bin:$T/blood:$PATH"; fi
 
+# Smaller by a fifth than the default, and as fast. `--opt z` is smaller still, but takes twice the time for a frame.
+small=(--opt s --lto full)
+
 # x86-64-v2 and generic ARM run on every PC since about 2009 and on a Raspberry Pi 4.
 case "$target" in
     macos-arm64)
         [ "$(uname -s)" = Darwin ] || { echo "The macOS build needs a Mac: Apple's SDK is only for Apple computers." >&2; exit 1; }
-        blood build blooddraw.main -o "$out/blooddraw"
+        blood build blooddraw.main "${small[@]}" -o "$out/blooddraw"
         codesign --verify "$out/blooddraw" 2>/dev/null || codesign --force --sign - "$out/blooddraw"
         ;;
     linux-x64)
         # Packed relocations would need glibc 2.36.
-        BLOOD_NO_RELR=1 BLOOD_CC="$T/root-amd64/usr/bin/clang" BLOOD_CPU=x86-64-v2 blood build blooddraw.main -o "$out/blooddraw"
+        BLOOD_NO_RELR=1 BLOOD_CC="$T/root-amd64/usr/bin/clang" BLOOD_CPU=x86-64-v2 blood build blooddraw.main "${small[@]}" -o "$out/blooddraw"
         mkdir "$out/lib" && cp "$T/wgpu-amd64/lib/libwgpu_native.so" "$out/lib/"
         ;;
     linux-arm64)
-        BLOOD_CC="$T/root-arm64/usr/bin/clang" BLOOD_CPU=generic blood build blooddraw.main --target linux-arm64 -o "$out/blooddraw"
+        BLOOD_CC="$T/root-arm64/usr/bin/clang" BLOOD_CPU=generic blood build blooddraw.main "${small[@]}" --target linux-arm64 -o "$out/blooddraw"
         mkdir "$out/lib" && cp "$T/wgpu-arm64/lib/libwgpu_native.so" "$out/lib/"
         ;;
     windows-x64)
@@ -43,7 +46,7 @@ case "$target" in
         W="$T/win"
         (cd "$ws" && INCLUDE="$W/crt;$W/Include/ucrt;$W/Include/um;$W/Include/shared;$W/Include/winrt" \
             LIB="$W/lib/vc;$W/lib/ucrt;$W/lib/um" BLOOD_CC="$W/bin/clang" BLOOD_CPU=x86-64-v2 \
-            blood build blooddraw.main --target windows-x64 -o "$out/blooddraw.exe")
+            blood build blooddraw.main "${small[@]}" --target windows-x64 -o "$out/blooddraw.exe")
         cp "$W/redist/vcruntime140.dll" "$out/"
         ;;
     *) echo "unknown target $target" >&2; exit 1 ;;
