@@ -1,6 +1,9 @@
 /// BloodDraw: a hand-drawn whiteboard. This file is the command line and the main loop.
 namespace blooddraw
 
+/// The release tag is `v` and this. tools/release/build.sh reads it from here.
+pub const VERSION: str = "0.1.0"
+
 priv const USAGE: str = "usage: blooddraw [FILE.excalidraw]
        blooddraw FILE.excalidraw --export OUT.svg|OUT.png [--dark] [--no-background]
        blooddraw --bench N [--seconds S]
@@ -8,13 +11,14 @@ options:
   --light   start on gauze, not in the dark
   --dark    export with dark colors
   --perf    show frame times (Cmd+P toggles them)
+  --version print the version
 "
 
 priv fn warn(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 
 priv fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) catch { _ => return } }
 
-struct Args { file: str = "", export: str = "", dark: bool = false, light: bool = false, background: bool = true, perf: bool = false, bench: u64 = 0, seconds: u64 = 10, bad: str = "" }
+struct Args { file: str = "", export: str = "", dark: bool = false, light: bool = false, background: bool = true, perf: bool = false, version: bool = false, bench: u64 = 0, seconds: u64 = 10, bad: str = "" }
 
 priv fn number(s: str) -> u64 {
     let v: u64 = 0
@@ -54,6 +58,7 @@ fn read_args(list: Vec<str>) -> Args {
             "--light" => a.light = true
             "--no-background" => a.background = false
             "--perf" => a.perf = true
+            "--version" => a.version = true
             _ => if std.text.starts_with(s, "-") { a.bad = "unknown option $s" } else { a.file = s }
         }
     }
@@ -69,6 +74,10 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Process, std.sys.Fs
     if args.bad != "" {
         warn("blooddraw: ${args.bad}\n$USAGE")
         return 2
+    }
+    if args.version {
+        out("blooddraw $VERSION")
+        return 0
     }
     let doc = blooddraw.core.Doc.new((std.perf.now_ns() % 2147483629).to_u32() + 1)
     let note: str = ""

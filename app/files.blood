@@ -8,7 +8,7 @@ pub fn font_dir() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let me = own_path()
     let cut: u64 = 0
     for i in 0..me.len() {
-        if me.byte(i) == '/' { cut = i }
+        if is_separator(me.byte(i)) { cut = i }
     }
     if cut > 0 {
         let dir = me[0..cut]
@@ -30,9 +30,18 @@ pub fn exists(path: str) -> bool needs { std.sys.Fs } {
     true
 }
 
+/// Windows paths use both separators.
+pub fn is_separator(b: u8) -> bool { b == '/' || (b == '\\' && std.os.target() is .Windows) }
+
+/// Windows has no `HOME`.
+priv fn home_dir() -> str needs { std.sys.Env } {
+    let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    std.sys.Env.var(name) ?? "."
+}
+
 /// The place a drawing without a name is kept, so closing the window loses nothing.
 pub fn draft_path() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "."
+    let home = home_dir()
     "$home/.blooddraw/draft.excalidraw"
 }
 
@@ -62,7 +71,7 @@ pub fn with_extension(path: str, ext: str) -> str {
     let i = path.len()
     while i > 0 {
         i -= 1
-        if path.byte(i) == '/' { break }
+        if is_separator(path.byte(i)) { break }
         if path.byte(i) == '.' {
             cut = i
             break
@@ -191,7 +200,7 @@ pub fn autosave(mut a: App, now: bool) needs { std.sys.Fs, std.sys.Env } {
         return
     }
     let p = draft_path()
-    let home = std.sys.Env.var("HOME") ?? "."
+    let home = home_dir()
     std.sys.Fs.create_dir("$home/.blooddraw") catch { _ => {} }
     if !a.owns_draft && exists(p) {
         // Another unnamed drawing is there. Set it aside instead of writing over it.

@@ -127,7 +127,7 @@ pub fn App.name(a: App) -> str {
     if a.path == "" { return "Untitled" }
     let from: u64 = 0
     for i in 0..a.path.len() {
-        if a.path.byte(i) == '/' { from = i + 1 }
+        if is_separator(a.path.byte(i)) { from = i + 1 }
     }
     a.path[from..a.path.len()]
 }

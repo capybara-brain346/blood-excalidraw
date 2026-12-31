@@ -5,6 +5,37 @@ A hand-drawn whiteboard in the style of Excalidraw. It is one native program, wr
 
 ![BloodDraw](assets/screenshot.png)
 
+## Install
+
+macOS 15 or later on Apple Silicon, and Linux on x64 or ARM64:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/capybara-brain346/blood-excalidraw/main/install.sh | sh
+```
+
+Windows 10 or 11, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/capybara-brain346/blood-excalidraw/main/install.ps1 | iex
+```
+
+Run the command again to update. Each file is checked against `SHA256SUMS.txt` before it is installed.
+You can also download the files from the
+[releases page](https://github.com/capybara-brain346/blood-excalidraw/releases/latest):
+
+| System | File | Needs |
+|---|---|---|
+| macOS, Apple Silicon | `blooddraw-macos-arm64.tar.gz` | macOS 15 |
+| Linux x64 | `blooddraw-linux-x64.tar.gz` | glibc 2.34 (Ubuntu 22.04), a Vulkan driver |
+| Linux ARM64 | `blooddraw-linux-arm64.tar.gz` | glibc 2.34 (Ubuntu 22.04), a Vulkan driver |
+| Windows x64 | `blooddraw-windows-x64.zip` | Windows 10 or 11, Direct3D 12 |
+
+The programs are not signed by Apple or Microsoft. The install commands do not cause a warning on a
+Mac, but a file that you download with a browser does.
+
+To remove it: `install.sh --uninstall`, or set `$env:BLOODDRAW_UNINSTALL = '1'` before the PowerShell
+command. Drawings stay.
+
 ## Build and run on a Mac
 
 You need macOS 15 or later on Apple Silicon, and Xcode Command Line Tools 16.3 or later.
@@ -116,6 +147,17 @@ shows them on its own page. Motion stops when the blood is at rest, and then no 
   not images, so it is sharp at every size.
 - `app/glyphs.blood` cuts letters into triangles for turned text, because the `ui` package turns
   text only on Android.
+
+## Make a release
+
+There is no CI. Build the files, then publish them:
+
+```sh
+sudo tools/release/setup.sh                 # once, on x86-64 Ubuntu 24.04
+tools/release/build.sh linux-x64            # also linux-arm64 and windows-x64
+tools/release/build.sh macos-arm64          # on a Mac; copy the file into dist/
+tools/release/publish.sh                    # tags the version in app/main.blood and uploads dist/
+```
 
 ## Known limits
 
