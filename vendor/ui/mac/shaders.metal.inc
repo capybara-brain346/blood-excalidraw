@@ -700,6 +700,7 @@ vertex StrokeVOut stroke_vs(
 ) {
     device const StrokeInst &s = strokes[iid];
     float pad = float(s.end_w.z) + 2.0f;
+    float2 ax = float2(1.0f, 0.0f);
     float2 lo;
     float2 hi;
     if (s.meta.w == 2u) {
@@ -707,6 +708,17 @@ vertex StrokeVOut stroke_vs(
         float r = float(s.end_w.x) + pad;
         lo = c - r;
         hi = c + r;
+    } else if (s.meta.w < 2u) {
+        // BloodDraw: a box along the stroke. An upright one with two points to spare shades about ten
+        // times the pixels that a short thin stroke covers. The feather of stroke_fs is 0.75 at most.
+        float2 way = s.end_w.xy - s.ctrl.xy;
+        float len = length(way);
+        if (len > 1e-3f) ax = way / len;
+        float2 p1 = float2(dot(s.ctrl.zw - s.ctrl.xy, ax), dot(s.ctrl.zw - s.ctrl.xy, float2(-ax.y, ax.x)));
+        float2 p2 = float2(dot(way, ax), dot(way, float2(-ax.y, ax.x)));
+        float edge = float(s.end_w.z) + 1.0f;
+        lo = min(float2(0.0f), min(p1, p2)) - edge;
+        hi = max(float2(0.0f), max(p1, p2)) + edge;
     } else {
         float2 p0 = s.ctrl.xy;
         float2 p1 = s.ctrl.zw;
@@ -719,6 +731,7 @@ vertex StrokeVOut stroke_vs(
         float2(hi.x, lo.y), float2(hi.x, hi.y), float2(lo.x, hi.y)
     };
     float2 pt = corners[vid];
+    if (s.meta.w < 2u) pt = s.ctrl.xy + pt.x * ax + pt.y * float2(-ax.y, ax.x);
     float2 ndc = to_ndc_pt(pt, u.viewport_pt);
     StrokeVOut out;
     out.pos = float4(ndc, 0.0f, 1.0f);
@@ -1046,7 +1059,8 @@ fragment float4 stroke_fs(
         float2 p0 = s.ctrl.xy;
         float2 p1 = s.ctrl.zw;
         float2 p2 = s.end_w.xy;
-        t = bezier_t(p, p0, p1, p2);
+        // BloodDraw: a straight line (its control point is the middle) needs no search.
+        t = s.meta.w == 0u ? saturate(dot(p - p0, p2 - p0) / (dot(p2 - p0, p2 - p0) + 1e-5f)) : bezier_t(p, p0, p1, p2);
         d = length(p - bezier_at(p0, p1, p2, t));
     }
     bool use_arc_len = false;

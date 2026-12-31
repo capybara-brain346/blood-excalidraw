@@ -52,13 +52,13 @@ pub fn paint_overlay<Msg>(mut v: ui.View<Msg>, a: App, w: f32, h: f32) {
     } else if ed.mode is .Creating { .. } | .Inking { .. } | .Pointing { .. } {
         // Nothing around a shape while it is being drawn.
     } else if ed.tool is .Select {
-        let many = ed.picked()
+        let many = a.picks.clone()
         if many.len() > 1 && many.len() <= 60 {
             for i in many { quad_line(mut k, mut v, turned_quad(ed.doc.els[i].frame().grow(pad * 0.4), ed.doc.els[i].angle, ed.cam), 1.0, ink.with_alpha(0.55)) }
         }
-        let line = if ed.single() is .Some(i) { ed.doc.els[i].kind.is_linear() && ed.doc.els[i].points.len() < 3 || ed.doc.els[i].kind is .Arrow } else { false }
-        if !line && ed.frame() is .Some((b, angle)) { quad_line(mut k, mut v, turned_quad(b.grow(pad), angle, ed.cam), 1.0, ink) }
-        for (handle, p) in ed.handles() {
+        let line = if blooddraw.core.only_one(a.picks) is .Some(i) { ed.doc.els[i].kind.is_linear() && ed.doc.els[i].points.len() < 3 || ed.doc.els[i].kind is .Arrow } else { false }
+        if !line && ed.frame_of(a.picks) is .Some((b, angle)) { quad_line(mut k, mut v, turned_quad(b.grow(pad), angle, ed.cam), 1.0, ink) }
+        for (handle, p) in ed.handles_of(a.picks) {
             let (x, y) = point(p)
             match handle {
                 .Size { .. } => {

@@ -65,6 +65,8 @@ pub fn Perf.sum_up(mut p: Perf) {
 pub struct App {
     pub ed: blooddraw.core.Editor
     pub scene: blooddraw.core.Scene
+    /// The selected elements, found once for each frame by `prepare`.
+    picks: Vec<u64> = []
     glyphs: Glyphs = Glyphs {}
     flow: Flow = Flow {}
     pub look: Look
@@ -88,6 +90,8 @@ pub struct App {
     pub bench: u64 = 0
     pub bench_len: u64 = 0
     pub bench_ms: Vec<f64> = []
+    /// The box around the whole drawing, measured once: with a million shapes that takes as long as a frame.
+    bench_box: Option<blooddraw.core.Aabb> = .None
 }
 
 pub fn App.new(move doc: blooddraw.core.Doc, dark: bool) -> App {
@@ -141,6 +145,7 @@ pub fn App.name(a: App) -> str {
 /// Culls, layers and builds strokes for the next frame, so `draw` has nothing left to work out.
 pub fn App.prepare(mut a: App) {
     let t0 = std.perf.now_ns()
+    a.picks = a.ed.picked()
     a.scene.prepare(mut a.ed.doc, a.ed.cam, a.ed.vw, a.ed.vh)
     a.glyphs.prepare(a.ed.doc, a.scene)
     a.perf.prepare_ms = (std.perf.now_ns() - t0).to_f64() / 1000000.0
@@ -265,8 +270,12 @@ priv fn chord(mut a: App, ch: u32, m: blooddraw.core.Mods) {
 /// the whole drawing, a pan there, and a zoom back in.
 pub fn bench_camera(mut a: App, i: u64, n: u64) {
     let t = i.to_f64() / n.to_f64()
-    let b = blooddraw.core.Aabb.new(0.0, 0.0, 1.0, 1.0)
-    for x in a.ed.doc.boxes { b = b.join(x) }
+    if a.bench_box is .None {
+        let all = blooddraw.core.Aabb.new(0.0, 0.0, 1.0, 1.0)
+        for x in a.ed.doc.boxes { all = all.join(x) }
+        a.bench_box = .Some(all)
+    }
+    let b = a.bench_box ?? blooddraw.core.Aabb.new(0.0, 0.0, 1.0, 1.0)
     let far = blooddraw.core.Camera.fit(b, a.ed.vw, a.ed.vh, 20.0, 1.0)
     let near = blooddraw.core.Camera { x: b.w() * 0.3, y: b.h() * 0.3, zoom: 1.0 }
     let sway = std.f64.sin(t * 40.0)

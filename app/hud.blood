@@ -363,7 +363,7 @@ priv fn zoom_bar(mut v: ui.View<Msg>, a: App, s: Skin) {
 priv fn wants_style(a: App) -> bool {
     if a.ed.mode is .Editing { .. } { return true }
     if !(a.ed.tool is .Select | .Hand) { return true }
-    a.ed.doc.els.any { e => e.picked }
+    a.picks.len() > 0
 }
 
 priv fn swatches(mut v: ui.View<Msg>, key: str, colors: [u32], clear: bool, now: blooddraw.core.Color, a: App, s: Skin, back: bool) {
@@ -437,8 +437,7 @@ priv fn kinds(a: App) -> Parts {
     let arrow = a.ed.tool is .Arrow
     let text = a.ed.tool is .Text || a.ed.is_editing()
     if a.ed.tool is .Select {
-        for i in 0..a.ed.doc.els.len() {
-            if !a.ed.doc.els[i].picked { continue }
+        for i in a.picks {
             let kind = a.ed.doc.els[i].kind
             if kind.is_box() { shape = true }
             if kind is .Line { line = true }
@@ -447,7 +446,7 @@ priv fn kinds(a: App) -> Parts {
             if kind is .Text { text = true }
         }
         // A label has text settings of its own.
-        if (shape || arrow) && a.ed.single() is .Some(i) && blooddraw.core.label_of(a.ed.doc, i) is .Some(_) { text = true }
+        if (shape || arrow) && blooddraw.core.only_one(a.picks) is .Some(i) && blooddraw.core.label_of(a.ed.doc, i) is .Some(_) { text = true }
     }
     Parts { shape, line, pen, arrow, text }
 }
