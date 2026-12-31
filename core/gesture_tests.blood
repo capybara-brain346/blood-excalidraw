@@ -1,0 +1,236 @@
+/// The fast filters keep the results of the straightforward ones.
+namespace blooddraw.core
+
+priv fn slow_marquee(mut ed: Editor, b: Aabb) {
+    for i in 0..ed.doc.els.len() {
+        ed.doc.els[i].picked = !ed.doc.els[i].locked && ed.doc.els[i].container == "" && b.contains_box(ed.doc.els[i].bounds())
+    }
+    let whole: Vec<str> = []
+    for e in ed.doc.els {
+        let n = e.groups.len()
+        if e.picked && n > 0 && !whole.contains(e.groups[n - 1]) { whole.push(e.groups[n - 1].clone()) }
+    }
+    if whole.len() > 0 {
+        for e in mut ed.doc.els {
+            let n = e.groups.len()
+            if n > 0 && e.container == "" && whole.contains(e.groups[n - 1]) { e.picked = true }
+        }
+    }
+    for i in ed.base_picks {
+        if i < ed.doc.els.len() { ed.doc.els[i].picked = true }
+    }
+}
+
+priv fn marquee_doc(case: u64) -> Doc {
+    let els: Vec<Element> = []
+    let n: u64 = if case == 0 { 0 } else if case == 1 { 1 } else { 28 }
+    for i in 0..n {
+        let e = Element {
+            id: if i == 2 { "é$i" } else if i == 3 { "血$i" } else { "e$i" }
+            kind: .Rect, x: (i % 7).to_f64() * 35.0 - 25.0, y: ((i / 7) % 4).to_f64() * 30.0 - 15.0
+            w: 24.0 + (i % 3).to_f64() * 14.0, h: 22.0, locked: i % 11 == 5
+            container: if i % 9 == 4 { "host" } else { "" }
+            picked: i % 5 == 1
+        }
+        if case >= 2 && i % 3 != 0 {
+            e.groups.push(if i % 4 == 0 { "é" } else if i % 4 == 1 { "血组" } else { "g${i % 5}" })
+            if i % 6 == 0 { e.groups.push("nested") }
+        }
+        els.push(move e)
+    }
+    Doc.of(move els, 7)
+}
+
+test "marquee matches the list scan on many documents" {
+    for c in 0..6u64 {
+        for k in 0..10u64 {
+            let a = Editor.new(marquee_doc(c))
+            let b = Editor.new(marquee_doc(c))
+            if k == 7 {
+                a.base_picks = [1u64, 99u64]
+                b.base_picks = [1u64, 99u64]
+            }
+            let x0 = -30.0 + (k % 5).to_f64() * 20.0
+            let y0 = -25.0 + (k / 5).to_f64() * 20.0
+            let box = Aabb.of_corners(Pt.new(x0, y0), Pt.new(x0 + 60.0 + (k % 3).to_f64() * 50.0, y0 + 55.0 + (k % 4).to_f64() * 30.0))
+            slow_marquee(mut a, box)
+            marquee(mut b, box)
+            assert a.doc.els.len() == b.doc.els.len()
+            for i in 0..a.doc.els.len() { assert a.doc.els[i].picked == b.doc.els[i].picked }
+        }
+    }
+}
+
+priv fn slow_begin_move(mut ed: Editor) {
+    snapshot(mut ed)
+    let going: Vec<u64> = []
+    for o in ed.origs { going.push(o.0) }
+    for i in going {
+        if !ed.doc.els[i].kind.is_linear() { continue }
+        let (a, b) = bound_shapes(mut ed, i)
+        let lose_a = if a is .Some(k) { !going.contains(k) } else { false }
+        let lose_b = if b is .Some(k) { !going.contains(k) } else { false }
+        if lose_a || lose_b {
+            ed.doc.edit(i)
+            if lose_a { ed.doc.els[i].start_bind = .None }
+            if lose_b { ed.doc.els[i].end_bind = .None }
+        }
+    }
+}
+
+priv fn move_shape_id(s: u64) -> str {
+    if s == 2 { "sé2" } else if s == 3 { "形3" } else { "s$s" }
+}
+
+priv fn move_doc(case: u64) -> Doc {
+    let els: Vec<Element> = []
+    let shapes: u64 = if case < 3 { 0 } else { 6 }
+    let arrows: u64 = if case == 0 { 0 } else if case == 1 { 1 } else if case == 2 { 2 } else { 10 }
+    for s in 0..shapes {
+        let e = Element {
+            id: move_shape_id(s), kind: [Kind.Rect, Kind.Diamond, Kind.Ellipse][s % 3]
+            x: s.to_f64() * 90.0, y: 20.0, w: 60.0, h: 40.0
+            picked: (s + case) % 3 != 0
+        }
+        els.push(move e)
+    }
+    for a in 0..arrows {
+        let sid = move_shape_id((a + case) % (if shapes > 0 { shapes } else { 1 }))
+        let e = Element {
+            id: if a == 1 { "箭$a" } else { "a$a" }, kind: if a == 0 && case == 1 { .Line } else { .Arrow }
+            x: 40.0, y: 40.0, w: 50.0, h: 0.0
+            points: [Pt.new(0.0, 0.0), Pt.new(50.0, 0.0)]
+            picked: (a + case) % 2 == 0 || a == 1
+        }
+        if a % 4 == 0 { e.start_bind = .Some(Binding { id: sid }) }
+        else if a % 4 == 1 { e.start_bind = .Some(Binding { id: "missing$case" }) }
+        else if a % 4 == 2 { e.start_bind = .Some(Binding { id: if shapes > 1 { "a1" } else { "" } }) }
+        if a % 5 == 0 { e.end_bind = .Some(Binding { id: move_shape_id((a + 1) % (if shapes > 0 { shapes } else { 1 })) }) }
+        else if a % 5 == 1 { e.end_bind = .Some(Binding { id: "" }) }
+        els.push(move e)
+    }
+    Doc.of(move els, 9)
+}
+
+test "begin_move lets go of the same arrow ends as the list scan" {
+    for c in 0..7u64 {
+        let a = Editor.new(move_doc(c))
+        let b = Editor.new(move_doc(c))
+        slow_begin_move(mut a)
+        begin_move(mut b)
+        assert a.doc.els.len() == b.doc.els.len() && a.origs.len() == b.origs.len()
+        for i in 0..a.doc.els.len() {
+            assert a.doc.els[i].start_bind == b.doc.els[i].start_bind
+            assert a.doc.els[i].end_bind == b.doc.els[i].end_bind
+        }
+    }
+}
+
+priv fn slow_merge_close_points(mut ed: Editor, ix: u64) {
+    if ed.doc.els[ix].elbowed { return }
+    let near = 2.5 / ed.cam.zoom
+    let i: u64 = 1
+    while i + 1 < ed.doc.els[ix].points.len() {
+        let pts = ed.doc.els[ix].points.clone()
+        if pts[i].dist(pts[i - 1]) < near || pts[i].dist(pts[i + 1]) < near || pts[i].seg_dist(pts[i - 1], pts[i + 1]) < near * 0.4 {
+            ed.doc.reshape(ix)
+            let _ = ed.doc.els[ix].points.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn points_editor(move pts: Vec<Pt>, elbowed: bool, zoom: f64) -> Editor {
+    let e = Element { id: "line-é", kind: .Line, x: 0.0, y: 0.0, elbowed, points: pts }
+    let ed = Editor.new(Doc.of([e], 3))
+    ed.cam = Camera { zoom }
+    ed
+}
+
+test "merge_close_points drops the same points as the cloning version" (seed: u64, mut t: std.Tape) {
+    let edge: Vec<Vec<Pt>> = [
+        [],
+        [Pt.new(1.0, 1.0)],
+        [Pt.new(0.0, 0.0), Pt.new(10.0, 0.0)],
+        [Pt.new(0.0, 0.0), Pt.new(0.5, 0.0), Pt.new(20.0, 0.0)],
+        [Pt.new(0.0, 0.0), Pt.new(5.0, 0.0), Pt.new(5.0, 0.0), Pt.new(5.0, 0.0), Pt.new(30.0, 0.0)],
+        [Pt.new(0.0, 0.0), Pt.new(1.0, 0.0), Pt.new(2.0, 0.0), Pt.new(3.0, 0.0), Pt.new(4.0, 0.0), Pt.new(100.0, 0.0)],
+        [Pt.new(0.0, 0.0), Pt.new(10.0, 0.0), Pt.new(20.0, 0.0), Pt.new(30.0, 0.0)],
+    ]
+    for zoom in [0.25f64, 1.0, 4.0] {
+        for elbowed in [false, true] {
+            for pts in edge {
+                let a = points_editor(pts.clone(), elbowed, zoom)
+                let b = points_editor(pts.clone(), elbowed, zoom)
+                slow_merge_close_points(mut a, 0)
+                merge_close_points(mut b, 0)
+                assert a.doc.els[0].points.len() == b.doc.els[0].points.len()
+                for i in 0..a.doc.els[0].points.len() {
+                    assert a.doc.els[0].points[i] == b.doc.els[0].points[i]
+                }
+            }
+        }
+    }
+    for c in 0..60u64 {
+        let pts: Vec<Pt> = []
+        let n = t.pick(10)
+        for j in 0..n {
+            let x = if t.pick(3) == 0 { j.to_f64() * 0.4 } else { j.to_f64() * 4.0 + t.pick(3).to_f64() }
+            pts.push(Pt.new(x, t.pick(4).to_f64() * 0.2))
+        }
+        let zoom = [0.5f64, 1.0, 3.0][c % 3]
+        let elbowed = c % 7 == 0
+        let a = points_editor(pts.clone(), elbowed, zoom)
+        let b = points_editor(pts.clone(), elbowed, zoom)
+        slow_merge_close_points(mut a, 0)
+        merge_close_points(mut b, 0)
+        assert a.doc.els[0].points.len() == b.doc.els[0].points.len()
+        for i in 0..a.doc.els[0].points.len() {
+            assert a.doc.els[0].points[i] == b.doc.els[0].points[i]
+        }
+    }
+}
+
+priv fn slow_ungroup(mut ed: Editor) {
+    let outer: Vec<str> = []
+    for e in ed.doc.els {
+        let n = e.groups.len()
+        if e.picked && n > 0 && !outer.contains(e.groups[n - 1]) { outer.push(e.groups[n - 1].clone()) }
+    }
+    if outer.len() == 0 { return }
+    for i in 0..ed.doc.els.len() {
+        let n = ed.doc.els[i].groups.len()
+        if n > 0 && outer.contains(ed.doc.els[i].groups[n - 1]) {
+            ed.doc.edit(i)
+            ed.doc.els[i].groups.truncate(n - 1)
+        }
+    }
+    end_gesture(mut ed)
+}
+
+priv fn group_doc(case: u64) -> Doc {
+    let els: Vec<Element> = []
+    let n: u64 = if case == 0 { 0 } else if case == 1 { 1 } else { 36 }
+    for i in 0..n {
+        let e = Element { id: "u$i", kind: .Rect, x: i.to_f64(), y: 0.0, w: 10.0, h: 10.0, picked: case == 1 || (i + case) % 3 == 0 }
+        if case >= 1 && i % 2 == 0 {
+            e.groups.push(if i % 5 == 0 { "组" } else if i % 5 == 1 { "é" } else if i % 5 == 2 { "" } else { "g${i % 7}" })
+        }
+        if case >= 3 && i % 9 == 0 { e.groups.push("outer") }
+        els.push(move e)
+    }
+    Doc.of(move els, 11)
+}
+
+test "ungroup removes the same groups as the list scan" {
+    for c in 0..5u64 {
+        let a = Editor.new(group_doc(c))
+        let b = Editor.new(group_doc(c))
+        slow_ungroup(mut a)
+        ungroup(mut b)
+        assert a.doc.els.len() == b.doc.els.len()
+        for i in 0..a.doc.els.len() { assert a.doc.els[i].groups == b.doc.els[i].groups }
+        assert a.doc.undo_depth() == b.doc.undo_depth()
+    }
+}
