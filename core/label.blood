@@ -157,6 +157,7 @@ pub fn Editor.edit_label(mut ed: Editor, i: u64) {
     e.bg = Color.clear()
     e.align = .Center
     e.valign = .Middle
+    if !ed.inked && ed.doc.els[i].stroke != FRESH { e.stroke = ed.doc.els[i].stroke }
     e.container = ed.doc.els[i].id.clone()
     e.groups = ed.doc.els[i].groups.clone()
     e.picked = false

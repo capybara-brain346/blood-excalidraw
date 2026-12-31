@@ -1,18 +1,32 @@
 /// The floating controls: tools on top, style on the left, file and view buttons in the corners.
 namespace blooddraw
 
-@derive(Copy)
-struct Skin { button: ui.StyleId, on: ui.StyleId, panel: ui.StyleId, small: ui.StyleId, muted: ui.StyleId }
+/// Sizes that the blood in `flow.blood` is shaped around.
+pub const FILE_W: f32 = 276.0
+pub const TOOLS_W: f32 = 424.0
+pub const ZOOM_W: f32 = 250.0
+pub const PERF_W: f32 = 250.0
+pub const PERF_H: f32 = 122.0
+/// What blood gives: artery red, clot black, vein blue, serum yellow, bruise purple.
+priv const STROKES: [u32; 5] = [0xc1121f, 0x1e1e1e, 0x2a6f9e, 0xc98a1b, 0x8a2f8f]
+/// The same, thinned with water.
+priv const BACKS: [u32; 4] = [0xffc9c9, 0xc5dcec, 0xf9e3ab, 0xe6c8ea]
+priv const PANEL_TOP: f32 = 64.0
 
+@derive(Copy)
+struct Skin { button: ui.StyleId, on: ui.StyleId, bare: ui.StyleId, small: ui.StyleId, muted: ui.StyleId }
+
+/// The controls lie in the blood and have no box of their own. The pointer makes a button well up,
+/// and a chosen one is a fresh drop.
 priv fn skin(mut v: ui.View<Msg>, k: Look) -> Skin {
     let quick = ui.Font { size_pt: 12.0 }
+    let drop = ui.Gradient { from: ui.Color.srgb(244u8, 44u8, 58u8, 1.0), to: ui.Color.srgb(176u8, 8u8, 26u8, 1.0), vertical: true }
     Skin {
-        button: v.style(ui.Style { radius: 7.0, bg: .Some(k.panel), hover_bg: .Some(k.hover), pressed_bg: .Some(k.active), color: .Some(k.text), font: quick })
-        on: v.style(ui.Style { radius: 7.0, bg: .Some(k.active), color: .Some(k.text), font: quick })
-        panel: v.style(ui.Style {
-            radius: 10.0, bg: .Some(k.panel), border_w: 1.0, border: .Some(k.panel_edge), overlay: true, pad: ui.Insets.all(4.0)
-            shadow_blur: 14.0, shadow_dy: 2.0, shadow_alpha: if k.dark { 0.35 } else { 0.10 }
+        button: v.style(ui.Style {
+            radius: 15.0, bg: .Some(k.flesh.with_alpha(0.0)), hover_bg: .Some(ui.Color.srgb(150u8, 10u8, 26u8, 1.0)), pressed_bg: .Some(k.fresh), color: .Some(k.text), font: quick
         })
+        on: v.style(ui.Style { radius: 19.0, bg: .Some(k.fresh), gradient: .Some(drop), color: .Some(k.text), font: quick, shadow_blur: 7.0, shadow_dy: 2.0, shadow_alpha: 0.45 })
+        bare: v.style(ui.Style { overlay: true, pad: ui.Insets.all(4.0) })
         small: v.style(ui.Style { color: .Some(k.text), font: ui.Font { size_pt: 12.0 } })
         muted: v.style(ui.Style { color: .Some(k.muted), font: ui.Font { size_pt: 11.0 } })
     }
@@ -21,10 +35,10 @@ priv fn skin(mut v: ui.View<Msg>, k: Look) -> Skin {
 /// A pictogram on a 20 by 20 field, drawn with the same strokes as the canvas.
 @derive(Copy, Eq)
 enum Icon {
-    Select, Hand, Rect, Diamond, Ellipse, Arrow, Line, Pencil, Text, Lock, Undo, Redo, Sun, Moon
+    Select, Hand, Rect, Diamond, Ellipse, Arrow, Line, Pencil, Text, Lock, Undo, Redo
     FillHachure, FillCross, FillSolid, Width { w: f32 }, Solid, Dashed, Dotted, Rough { r: u8 }, Sharp, Round
     ArrowSharp, ArrowRound, ArrowElbow, HeadNone, HeadArrow, HeadTriangle, HeadBar, HeadDot
-    AlignLeft, AlignCenter, AlignRight, ToFront, ToBack, Up, Down, Copy, Trash
+    AlignLeft, AlignCenter, AlignRight, Drop, Gauze, ToFront, ToBack, Up, Down, Copy, Trash
 }
 
 /// A line through `p`: x, y, x, y and so on.
@@ -95,16 +109,18 @@ priv fn icon(mut v: ui.View<Msg>, i: Icon, ink: ui.Color) {
             arc(mut k, mut v, ink, w, 8.5, 11.8, 4.2, 3.8, -1.5708, -4.7124)
             strip(mut k, mut v, ink, w, [8.5, 15.6, 12.0, 15.6])
         }
-        .Sun => {
-            arc(mut k, mut v, ink, w, 10.0, 10.0, 3.2, 3.2, 0.0, tau)
-            for j in 0..8u64 {
-                let t = j.to_f32() * tau / 8.0
-                k.line(mut v, 10.0 + 5.4 * std.f32.cos(t), 10.0 + 5.4 * std.f32.sin(t), 10.0 + 7.4 * std.f32.cos(t), 10.0 + 7.4 * std.f32.sin(t), w, ink)
-            }
+        .Drop => {
+            // A drop: a point above a round belly.
+            arc(mut k, mut v, ink, w, 10.0, 12.2, 4.8, 4.8, -0.45, 3.59)
+            strip(mut k, mut v, ink, w, [14.32, 10.1, 12.4, 6.6, 10.0, 2.6, 7.6, 6.6, 5.68, 10.1])
+            arc(mut k, mut v, ink, 1.1, 10.0, 12.2, 2.4, 2.4, 1.7, 2.9)
         }
-        .Moon => {
-            arc(mut k, mut v, ink, w, 9.6, 10.4, 6.4, 6.4, 0.1, 4.6)
-            arc(mut k, mut v, ink, w, 13.0, 7.0, 5.2, 5.2, 0.75, 3.95)
+        .Gauze => {
+            for j in 0..4u64 {
+                let at = 4.4 + j.to_f32() * 3.75
+                k.line(mut v, at, 3.0, at, 17.0, 1.1, ink)
+                k.line(mut v, 3.0, at, 17.0, at, 1.1, ink)
+            }
         }
         .FillHachure | .FillCross | .FillSolid => {
             if i is .FillSolid {
@@ -209,10 +225,22 @@ priv fn icon(mut v: ui.View<Msg>, i: Icon, ink: ui.Color) {
     k.close(mut v)
 }
 
-/// A square button with a pictogram, and a small key hint for the tools.
+/// The light on a round drop: an arc at the top left, and a faint one coming back from below.
+priv fn gloss(mut v: ui.View<Msg>, size: f32) {
+    let k = Ink.open(mut v, "gloss", size, size)
+    let c = size / 2.0
+    let r = c - 3.0
+    let light = ui.Color.srgb(255u8, 232u8, 226u8, 1.0)
+    arc(mut k, mut v, light.with_alpha(0.62), 1.7, c, c, r, r, 3.5, 4.35)
+    arc(mut k, mut v, light.with_alpha(0.16), 1.2, c, c, r, r, 0.5, 1.5)
+    k.close(mut v)
+}
+
+/// A round button with a pictogram, and a small key hint for the tools.
 priv fn icon_button(mut v: ui.View<Msg>, key: str, i: Icon, on: bool, s: Skin, k: Look, size: f32, hint: str, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: if on { s.on } else { s.button } }) { mut v =>
-        if hint != "" { let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect.new(size - 13.0, size - 13.0, 10.0, 11.0), color: k.muted, font: ui.Font { size_pt: 8.5, align: .Right } }) }
+        if hint != "" && !on { let _ = v.paint_text(hint, ui.PaintText { at: ui.Rect.new(size - 13.0, size - 13.0, 10.0, 11.0), color: k.muted, font: ui.Font { size_pt: 8.5, align: .Right } }) }
+        if on { gloss(mut v, size) }
         v.stack("pad", ui.Box { pad: ui.Insets.all((size - 20.0) / 2.0) }) { mut v => icon(mut v, i, k.text) }
     }
     v.on_click(move msg)
@@ -233,23 +261,53 @@ pub fn paint_hud(mut v: ui.View<Msg>, a: App) {
     let s = skin(mut v, k)
     let w = a.ed.vw.to_f32()
     let h = a.ed.vh.to_f32()
-    place(mut v, "at-tools", (w - 446.0) / 2.0, 12.0) { mut v => tools(mut v, a, s) }
-    place(mut v, "at-file", 12.0, 12.0) { mut v => file_bar(mut v, a, s) }
-    place(mut v, "at-zoom", w - 258.0, h - 52.0) { mut v => zoom_bar(mut v, a, s) }
-    if wants_style(a) { place(mut v, "at-style", 12.0, 66.0) { mut v => style_panel(mut v, a, s) } }
-    if a.perf.shown { place(mut v, "at-perf", w - 252.0, 12.0) { mut v => perf_panel(mut v, a, s) } }
-    if a.note != "" {
-        place(mut v, "at-note", w / 2.0 - 180.0, h - 52.0) { mut v =>
-            v.row("note", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: s.panel }) { mut v => v.text("t", a.note, s.small) }
+    let under = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("blood", ui.Box { w: .Hug, h: .Hug, style: under }) { mut v => paint_blood(mut v, a, w, h) }
+    place(mut v, "at-tools", (w - TOOLS_W) / 2.0, 5.0) { mut v => tools(mut v, a, s) }
+    place(mut v, "at-file", 6.0, 8.0) { mut v => file_bar(mut v, a, s) }
+    place(mut v, "at-zoom", w - ZOOM_W, h - 42.0) { mut v => zoom_bar(mut v, a, s) }
+    // The settings show when the blood has run past them.
+    let sheet = sheet_depth(a)
+    if wants_style(a) && a.flow.sheet > PANEL_TOP + 40.0 {
+        let shown = v.style(ui.Style { opacity: std.f32.clamp((a.flow.sheet / sheet - 0.3) / 0.6, 0.02, 1.0), pad: ui.Insets { left: 10.0, top: PANEL_TOP }, overlay: true, blocks_input: false })
+        v.stack("at-style", ui.Box { w: .Hug, h: .Hug, style: shown }) { mut v =>
+            style_panel(mut v, a, s)
+            v.on_click(.Frame)
         }
     }
+    if a.flow.perf > 0.9 { place(mut v, "at-perf", w - PERF_W, 8.0) { mut v => perf_panel(mut v, a, s) } }
+    if a.note != "" && a.flow.note > 0.8 {
+        place(mut v, "at-note", w / 2.0 - 170.0, h - 42.0) { mut v =>
+            v.row("note", ui.Box { w: .Fixed { pt: 340.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: s.bare }) { mut v => v.text("t", a.note, s.small) }
+        }
+    }
+}
+
+/// The middle of the button of the tool in use.
+pub fn tool_x(a: App) -> f32 {
+    let i: f32 = match a.ed.tool {
+        .Hand => 1.0
+        .Select => 2.0
+        .Rect => 3.0
+        .Diamond => 4.0
+        .Ellipse => 5.0
+        .Arrow => 6.0
+        .Line => 7.0
+        .Pencil => 8.0
+        .Text => 9.0
+    }
+    (a.ed.vw.to_f32() - TOOLS_W) / 2.0 + 4.0 + i * 42.0 + 19.0
 }
 
 /// Puts the block at `x, y` in the window. Only the block itself takes clicks.
 @inline
 priv fn place(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
     let at = v.style(ui.Style { pad: ui.Insets { left: std.f32.max(x, 0.0), top: std.f32.max(y, 0.0) }, overlay: true, blocks_input: false })
-    v.stack(key, ui.Box { w: .Hug, h: .Hug, style: at }) { mut v => body(mut v) }
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, style: at }) { mut v =>
+        body(mut v)
+        // A press beside a button does nothing, but it must not take the keyboard from the canvas.
+        v.on_click(.Frame)
+    }
 }
 
 priv fn tools(mut v: ui.View<Msg>, a: App, s: Skin) {
@@ -259,7 +317,7 @@ priv fn tools(mut v: ui.View<Msg>, a: App, s: Skin) {
         (blooddraw.core.Tool.Diamond, Icon.Diamond, "3"), (blooddraw.core.Tool.Ellipse, Icon.Ellipse, "4"), (blooddraw.core.Tool.Arrow, Icon.Arrow, "5"),
         (blooddraw.core.Tool.Line, Icon.Line, "6"), (blooddraw.core.Tool.Pencil, Icon.Pencil, "7"), (blooddraw.core.Tool.Text, Icon.Text, "8"),
     ]
-    v.row("tools", ui.Box { w: .Hug, gap: 4.0, style: s.panel }) { mut v =>
+    v.row("tools", ui.Box { w: .Hug, gap: 4.0, style: s.bare }) { mut v =>
         icon_button(mut v, "lock", .Lock, a.ed.locked, s, k, 38.0, "Q", .ToolLock)
         for (tool, pic, hint) in list { icon_button(mut v, "tool-$hint", pic, a.ed.tool == tool, s, k, 38.0, hint, .Tool { tool }) }
     }
@@ -267,19 +325,19 @@ priv fn tools(mut v: ui.View<Msg>, a: App, s: Skin) {
 
 priv fn file_bar(mut v: ui.View<Msg>, a: App, s: Skin) {
     let k = a.look
-    v.row("file", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: s.panel }) { mut v =>
+    v.row("file", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: s.bare }) { mut v =>
         word_button(mut v, "open", "Open", 58.0, s, .Ask { wish: .Open })
         word_button(mut v, "save", if a.dirty() { "Save *" } else { "Save" }, 62.0, s, .Ask { wish: .Save })
         word_button(mut v, "svg", "SVG", 52.0, s, .Ask { wish: .ExportSvg })
         word_button(mut v, "png", "PNG", 52.0, s, .Ask { wish: .ExportPng })
-        icon_button(mut v, "theme", if a.dark { .Sun } else { .Moon }, false, s, k, 30.0, "", .Theme)
+        icon_button(mut v, "theme", if a.dark { .Gauze } else { .Drop }, false, s, k, 30.0, "", .Theme)
     }
 }
 
 priv fn zoom_bar(mut v: ui.View<Msg>, a: App, s: Skin) {
     let k = a.look
     let percent = std.f64.round(a.ed.cam.zoom * 100.0).to_i64()
-    v.row("zoom", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: s.panel }) { mut v =>
+    v.row("zoom", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: s.bare }) { mut v =>
         word_button(mut v, "out", "-", 30.0, s, .Do { what: .ZoomOut })
         word_button(mut v, "level", "$percent%", 62.0, s, .Do { what: .ZoomReset })
         word_button(mut v, "in", "+", 30.0, s, .Do { what: .ZoomIn })
@@ -306,24 +364,77 @@ priv fn swatches(mut v: ui.View<Msg>, key: str, colors: [u32], clear: bool, now:
     }
 }
 
+/// A color is a blood cell: a disc that is thick at the rim and dented in the middle.
 priv fn swatch(mut v: ui.View<Msg>, i: u64, c: blooddraw.core.Color, on: bool, k: Look, back: bool) {
-    let shown = if c.is_clear() { k.panel } else { to_ui(if k.dark { c.dark() } else { c }, 1.0) }
-    let look = v.style(ui.Style { radius: 6.0, bg: .Some(shown), border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { k.accent } else { k.panel_edge }) })
-    v.stack_ix(i, ui.Box { w: .Fixed { pt: 25.0 }, h: .Fixed { pt: 25.0 }, style: look }) { mut v =>
+    let shown = to_ui(if k.dark { c.dark() } else { c }, 1.0)
+    let bare = v.style(ui.Style { radius: 14.0, bg: .Some(k.flesh.with_alpha(0.0)), hover_bg: .Some(k.flesh) })
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: bare }) { mut v =>
+        let p = Ink.open(mut v, "cell", 28.0, 28.0)
+        if on { disc(mut p, mut v, 13.0, k.text) }
+        if on { disc(mut p, mut v, 11.4, k.core) }
         if c.is_clear() {
-            let ink = Ink.open(mut v, "none", 25.0, 25.0)
-            ink.line(mut v, 6.0, 19.0, 19.0, 6.0, 1.4, ui.Color.srgb(224u8, 49u8, 49u8, 1.0))
-            ink.close(mut v)
+            // An empty cell: only the membrane.
+            arc(mut p, mut v, k.muted, 1.6, 14.0, 14.0, 8.6, 8.6, 0.0, 6.2831855)
+            p.line(mut v, 8.6, 19.4, 19.4, 8.6, 1.4, k.muted)
+        } else {
+            let black = ui.Color.srgb(20u8, 0u8, 4u8, 1.0)
+            // The membrane keeps a dark cell visible in dark blood.
+            disc(mut p, mut v, 10.6, k.muted.with_alpha(0.55))
+            disc(mut p, mut v, 9.6, shown)
+            disc(mut p, mut v, 5.4, black.with_alpha(0.14))
+            disc(mut p, mut v, 4.2, black.with_alpha(0.18))
+            arc(mut p, mut v, black.with_alpha(0.22), 1.6, 14.0, 14.0, 8.8, 8.8, 0.2, 1.8)
+            arc(mut p, mut v, ui.Color.srgb(255u8, 255u8, 255u8, 0.55), 1.5, 14.0, 14.0, 7.6, 7.6, 3.5, 4.4)
         }
+        p.close(mut v)
     }
     v.on_click(.Style { edit: if back { .Background(c) } else { .Stroke(c) } })
 }
 
+priv fn disc(mut p: Ink, mut v: ui.View<Msg>, r: f32, ink: ui.Color) { p.line(mut v, 13.99, 14.0, 14.01, 14.0, r * 2.0, ink) }
+
+/// Opacity is how full the tube is. A press on a fifth of the tube fills it that far.
+priv fn vial(mut v: ui.View<Msg>, now: f64, k: Look) {
+    let full = std.f64.clamp(now / 100.0, 0.0, 1.0).to_f32()
+    v.stack("vial", ui.Box { w: .Fixed { pt: 176.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let p = Ink.open(mut v, "glass", 176.0, 24.0)
+        let glass = k.text.with_alpha(0.55)
+        // The tube: a round end on the left, an open mouth with a lip on the right.
+        p.line(mut v, 12.0, 12.0, 168.0, 12.0, 19.0, ui.Color.srgb(28u8, 0u8, 5u8, 1.0))
+        if full > 0.0 {
+            let end = 12.0 + 154.0 * full
+            p.line(mut v, 12.0, 12.0, std.f32.max(end - 3.0, 12.1), 12.0, 15.0, k.rim)
+            p.line(mut v, 12.0, 14.5, std.f32.max(end - 4.0, 12.1), 14.5, 9.0, ui.Color.srgb(150u8, 6u8, 22u8, 1.0))
+            p.line(mut v, 13.0, 8.0, std.f32.max(end - 8.0, 13.1), 8.0, 1.5, ui.Color.srgb(255u8, 190u8, 180u8, 0.55))
+        }
+        arc(mut p, mut v, glass, 1.2, 12.0, 12.0, 9.5, 9.5, 1.5708, 4.7124)
+        p.line(mut v, 12.0, 2.5, 168.0, 2.5, 1.2, glass)
+        p.line(mut v, 12.0, 21.5, 168.0, 21.5, 1.2, glass)
+        p.line(mut v, 170.0, 1.5, 170.0, 22.5, 2.6, glass)
+        for i in 1..5u64 {
+            let x = 12.0 + 154.0 * i.to_f32() / 5.0
+            p.line(mut v, x, 17.5, x, 21.0, 1.0, glass)
+        }
+        p.close(mut v)
+        v.row("zones", ui.Box { w: .Hug, pad: ui.Insets { left: 6.0 } }) { mut v =>
+            for o in [20.0f64, 40.0, 60.0, 80.0, 100.0] {
+                v.stack("o${o.to_u64()}", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 24.0 } }) { _v => }
+                v.on_click(.Style { edit: .Opacity(o) })
+            }
+        }
+    }
+}
+
+/// A caption with a fixed height, so the blood knows how far to run.
+priv fn caption(mut v: ui.View<Msg>, text: str, s: Skin) {
+    v.row("t-$text", ui.Box { w: .Hug, h: .Fixed { pt: 14.0 }, align: .Center }) { mut v => v.text("t", text, s.muted) }
+}
+
 /// A titled row of choices.
 priv fn choices(mut v: ui.View<Msg>, title: str, list: [(Icon, bool, blooddraw.core.StyleEdit)], s: Skin, k: Look) {
-    v.text("t-$title", title, s.muted)
+    caption(mut v, title, s)
     v.row("r-$title", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
-        for i in 0..list.len { icon_button(mut v, "c$i", list[i].0, list[i].1, s, k, 30.0, "", .Style { edit: list[i].2 }) }
+        for i in 0..list.len { icon_button(mut v, "c$i", list[i].0, list[i].1, s, k, 28.0, "", .Style { edit: list[i].2 }) }
     }
 }
 
@@ -353,16 +464,35 @@ priv fn kinds(a: App) -> Parts {
     Parts { shape, line, pen, arrow, text }
 }
 
+/// How far down the settings reach. It counts the same rows as `style_panel`.
+pub fn sheet_depth(a: App) -> f32 {
+    let Parts { shape, line, pen, arrow, text } = kinds(a)
+    let now = a.ed.shown_style()
+    let row: f32 = 52.0
+    let h = PANEL_TOP + row + 48.0 + 6.0
+    if shape || line || pen {
+        h += row
+        if !now.bg.is_clear() { h += row }
+    }
+    if shape || line || pen || arrow { h += row }
+    if shape || arrow || line { h += row * 2.0 }
+    if shape && !(a.ed.tool is .Ellipse) || line { h += row }
+    if arrow { h += row * 2.0 }
+    if text { h += row * 3.0 }
+    if a.ed.tool is .Select && !a.ed.is_editing() { h += row }
+    std.f32.min(h, a.ed.vh.to_f32() - 34.0)
+}
+
 priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
     let k = a.look
     let now = a.ed.shown_style()
     let Parts { shape, line, pen, arrow, text } = kinds(a)
-    v.scroll("style", ui.Box { w: .Fixed { pt: 198.0 }, h: .Hug, max_h: std.f32.max(a.ed.vh.to_f32() - 78.0, 100.0), gap: 5.0, pad: ui.Insets.all(12.0), style: s.panel }) { mut v =>
-        v.text("t-stroke", "Stroke", s.muted)
-        swatches(mut v, "stroke", [0x1e1e1eu32, 0xe03131, 0x2f9e44, 0x1971c2, 0xf08c00], false, now.stroke, a, false)
+    v.scroll("style", ui.Box { w: .Fixed { pt: 192.0 }, h: .Hug, max_h: std.f32.max(a.flow.sheet - PANEL_TOP - 6.0, 10.0), gap: 5.0, pad: ui.Insets.all(4.0), style: s.bare }) { mut v =>
+        caption(mut v, "Stroke", s)
+        swatches(mut v, "stroke", STROKES, false, now.stroke, a, false)
         if shape || line || pen {
-            v.text("t-back", "Background", s.muted)
-            swatches(mut v, "back", [0xffc9c9u32, 0xb2f2bb, 0xa5d8ff, 0xffec99], true, now.bg, a, true)
+            caption(mut v, "Background", s)
+            swatches(mut v, "back", BACKS, true, now.bg, a, true)
             if !now.bg.is_clear() {
                 choices(mut v, "Fill", [
                     (Icon.FillHachure, now.fill is .Hachure, blooddraw.core.StyleEdit.Fill(.Hachure)), (Icon.FillCross, now.fill is .CrossHatch, .Fill(.CrossHatch)),
@@ -401,13 +531,13 @@ priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
             ], s, k)
         }
         if text {
-            v.text("t-size", "Font size", s.muted)
+            caption(mut v, "Font size", s)
             v.row("size", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
                 for (name, pt) in [("S", 16.0f64), ("M", 20.0), ("L", 28.0), ("XL", 36.0)] {
                     word_choice(mut v, name, 30.0, now.font_size == pt, s, .Style { edit: .FontSize(pt) })
                 }
             }
-            v.text("t-font", "Font", s.muted)
+            caption(mut v, "Font", s)
             v.row("font", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
                 for (name, id) in [("Hand", 5u64), ("Normal", 6), ("Code", 8)] {
                     let on = blooddraw.core.Face.of(now.font_family) == blooddraw.core.Face.of(id)
@@ -419,15 +549,10 @@ priv fn style_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
                 (Icon.AlignRight, now.align is .Right, .TextAlign(.Right)),
             ], s, k)
         }
-        v.text("t-opacity", "Opacity", s.muted)
-        v.row("opacity", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
-            for o in [20.0f64, 40.0, 60.0, 80.0, 100.0] {
-                let name = "${o.to_u64()}"
-                word_choice(mut v, name, 30.0, now.opacity == o, s, .Style { edit: .Opacity(o) })
-            }
-        }
+        caption(mut v, "Opacity ${now.opacity.to_u64()}%", s)
+        vial(mut v, now.opacity, k)
         if a.ed.tool is .Select && !a.ed.is_editing() {
-            v.text("t-layers", "Layers and actions", s.muted)
+            caption(mut v, "Layers and actions", s)
             v.row("layers", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
                 icon_button(mut v, "back", .ToBack, false, s, k, 28.0, "", .Do { what: .Back })
                 icon_button(mut v, "down", .Down, false, s, k, 28.0, "", .Do { what: .Backward })
@@ -457,7 +582,7 @@ pub fn fixed(v: f64, places: u64) -> str {
 
 priv fn perf_panel(mut v: ui.View<Msg>, a: App, s: Skin) {
     let p = a.perf
-    v.col("perf", ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug, gap: 3.0, pad: ui.Insets.all(10.0), style: s.panel }) { mut v =>
+    v.col("perf", ui.Box { w: .Fixed { pt: 246.0 }, h: .Hug, gap: 3.0, pad: ui.Insets.all(10.0), style: s.bare }) { mut v =>
         v.text("fps", "${fixed(p.fps, 0)} fps", s.small)
         v.text("frame", "frame p50 ${fixed(p.p50, 2)} ms, p99 ${fixed(p.p99, 2)} ms", s.small)
         v.text("prep", "cull and layer ${fixed(p.prepare_ms, 2)} ms", s.small)

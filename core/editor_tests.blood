@@ -374,3 +374,20 @@ test "any session undoes to an empty page and redoes to the same file" (seed: u6
     for _ in 0..steps { ed.run(.Redo) }
     assert save(ed.doc) == end
 }
+
+test "words are clot until a hand chooses an ink" {
+    let ed = stage()
+    let i = draw(mut ed, .Rect, Pt.new(100.0, 100.0), Pt.new(300.0, 200.0))
+    ed.edit_label(i)
+    ed.text("a")
+    ed.finish_text()
+    assert ed.doc.els[i].stroke == FRESH && ed.doc.els[i + 1].stroke == CLOT
+    let blue = Color.rgb(0x2a6f9e)
+    ed.pick_none()
+    ed.restyle(.Stroke(blue))
+    let j = draw(mut ed, .Rect, Pt.new(100.0, 300.0), Pt.new(300.0, 400.0))
+    ed.edit_label(j)
+    ed.text("b")
+    ed.finish_text()
+    assert ed.doc.els[j].stroke == blue && ed.doc.els[j + 1].stroke == blue
+}

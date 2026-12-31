@@ -21,10 +21,14 @@ pub struct Mods { pub cmd: bool = false, pub shift: bool = false, pub alt: bool 
 @derive(Copy, Eq, Show)
 pub enum Button { Left, Middle, Right }
 
+pub const FRESH: Color = Color { r: 193, g: 18, b: 31 }
+pub const CLOT: Color = Color { r: 30, g: 30, b: 30 }
+
 /// What new elements look like, and what the style panel shows.
 @derive(Copy, Eq, Show)
 pub struct Style {
-    pub stroke: Color = Color { r: 30, g: 30, b: 30 }
+    /// Fresh blood from an artery.
+    pub stroke: Color = FRESH
     pub bg: Color = Color { r: 0, g: 0, b: 0, a: 0 }
     pub fill: FillStyle = .Hachure
     pub stroke_width: f64 = 2.0
@@ -79,6 +83,8 @@ pub struct Editor {
     pub locked: bool = false
     pub style: Style = Style {}
     pub mode: Mode = .Idle
+    /// Whether a hand has chosen the ink. Until then shapes are blood and words are clot.
+    pub inked: bool = false
     pub space: bool = false
     /// The last pointer place, in screen points.
     pub pointer: Pt = Pt { x: 0.0, y: 0.0 }
@@ -459,6 +465,8 @@ pub fn Editor.set_tool(mut ed: Editor, t: Tool) {
 
 priv fn fresh(mut ed: Editor, kind: Kind, p: Pt) -> Element {
     let s = ed.style
+    // Words start in clot ink. Red words on a filled shape are hard to read.
+    if kind is .Text && !ed.inked { s.stroke = CLOT }
     let linear = kind.is_linear()
     let round: Roundness = if kind is .Arrow {
         if s.arrow is .Round { .Proportional } else { .Sharp }

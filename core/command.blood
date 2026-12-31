@@ -438,7 +438,10 @@ pub fn Editor.shown_style(ed: Editor) -> Style {
             }
         }
     }
-    let .Some(i) = at else { return s }
+    let .Some(i) = at else {
+        if ed.tool is .Text && !ed.inked { s.stroke = CLOT }
+        return s
+    }
     let e = ed.doc.els[i]
     let t = if e.kind is .Text { i } else { label_of(ed.doc, i) ?? i }
     // In a mixed selection each setting comes from the first element that has it.
@@ -463,7 +466,10 @@ pub fn Editor.shown_style(ed: Editor) -> Style {
 pub fn Editor.restyle(mut ed: Editor, s: StyleEdit) {
     ed.view_stamp += 1
     match s {
-        .Stroke(c) => ed.style.stroke = c
+        .Stroke(c) => {
+            ed.style.stroke = c
+            ed.inked = true
+        }
         .Background(c) => ed.style.bg = c
         .Fill(f) => ed.style.fill = f
         .Width(w) => ed.style.stroke_width = w

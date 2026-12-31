@@ -75,5 +75,9 @@ test "colors" {
     assert Color.parse("tomato") == Option<Color>.None
     assert Color.rgb(0xffc9c9).css() == "#ffc9c9"
     // Excalidraw's dark mode shows its white page as #121212.
-    assert Color.rgb(0xffffff).dark() == Color.rgb(0x121212)
+    // White paper becomes a clot, black ink becomes bone, and blood stays red.
+    assert Color.rgb(0xffffff).dark() == Color.rgb(0x140507)
+    assert Color.rgb(0x000000).dark() == Color.rgb(0xf6e6db)
+    let red = Color.rgb(0xc1121f).dark()
+    assert red.r > 220 && red.g < 40 && red.b < 60
 }

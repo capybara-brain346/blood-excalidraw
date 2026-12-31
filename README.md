@@ -3,6 +3,8 @@
 A hand-drawn whiteboard in the style of Excalidraw. It is one native program, written in
 [Blood](https://github.com/anomalyco/blood) 0.0.28. It reads and writes `.excalidraw` files.
 
+![BloodDraw](assets/screenshot.png)
+
 ## Build and run on a Mac
 
 You need macOS 15 or later on Apple Silicon, and Xcode Command Line Tools 16.3 or later.
@@ -51,7 +53,7 @@ Use Ctrl in place of Cmd on Linux.
 | Cmd+`]` `[` | Forward, backward. Shift goes to the front or the back |
 | Cmd+N, O, S, Shift+S | New, open, save, save as |
 | Cmd+E, Cmd+Shift+E | Export SVG, export PNG. With a selection, only the selection |
-| Cmd+`.` | Dark or light |
+| Cmd+`.` | Clot (dark page) or gauze (light page). `--light` starts on gauze |
 | Cmd+P | Frame times |
 
 ## Saving
@@ -60,6 +62,26 @@ A drawing with a name saves itself two seconds after the last change, and when t
 A drawing without a name goes to `~/.blooddraw/draft.excalidraw` and opens again at the next start.
 An older draft is never written over: it becomes `older-draft.excalidraw` beside it. The program
 keeps the fields of a file that it does not know.
+
+## The look
+
+The controls are one body of blood that hangs from the edge of the window. Each part copies something
+that real blood does:
+
+| Real blood | In the program |
+|---|---|
+| Thin blood lets light through, deep blood does not | A bright rim, a dark core. Text is on the core |
+| Surface tension | Round corners, and a film that climbs the sides of each bar |
+| It runs down | The settings pour down the left side when you need them |
+| It drips | A drip hangs under the tool in use and moves with it. A drop falls when you save |
+| It is wet, then it dries | A new shape shines for one second |
+| Red cells are dented discs | The color buttons |
+| Serum is yellow | The selection frame, so that it shows on red ink |
+| A blood tube | The opacity control |
+
+The default ink is artery red. The other inks are clot, vein, serum and bruise. On the dark page,
+strong colors keep their hue and pale colors turn over. The file keeps the true colors, so Excalidraw
+shows them on its own page. Motion stops when the blood is at rest, and then no frames are drawn for it.
 
 ## How it works
 
@@ -90,6 +112,8 @@ keeps the fields of a file that it does not know.
 - The GPU paints all fills, then all strokes, then all text. `core/scene.blood` puts shapes that
   overlap on different layers, so the z-order stays correct with few draw calls.
 - Shapes under 8 points are one line. Shapes under 40 points lose the second pen pass.
+- `app/flow.blood` has the shape, the shading and the motion of the blood. It is triangles and strokes,
+  not images, so it is sharp at every size.
 - `app/glyphs.blood` cuts letters into triangles for turned text, because the `ui` package turns
   text only on Android.
 

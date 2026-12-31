@@ -5,7 +5,8 @@ priv const USAGE: str = "usage: blooddraw [FILE.excalidraw]
        blooddraw FILE.excalidraw --export OUT.svg|OUT.png [--dark] [--no-background]
        blooddraw --bench N [--seconds S]
 options:
-  --dark    start in dark mode
+  --light   start on gauze, not in the dark
+  --dark    export with dark colors
   --perf    show frame times (Cmd+P toggles them)
 "
 
@@ -13,7 +14,7 @@ priv fn warn(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 
 priv fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) catch { _ => return } }
 
-struct Args { file: str = "", export: str = "", dark: bool = false, background: bool = true, perf: bool = false, bench: u64 = 0, seconds: u64 = 10, bad: str = "" }
+struct Args { file: str = "", export: str = "", dark: bool = false, light: bool = false, background: bool = true, perf: bool = false, bench: u64 = 0, seconds: u64 = 10, bad: str = "" }
 
 priv fn number(s: str) -> u64 {
     let v: u64 = 0
@@ -50,6 +51,7 @@ fn read_args(list: Vec<str>) -> Args {
             // The window toolkit reads these two itself.
             "--headless-render" | "--frames" => i += 1
             "--dark" => a.dark = true
+            "--light" => a.light = true
             "--no-background" => a.background = false
             "--perf" => a.perf = true
             _ => if std.text.starts_with(s, "-") { a.bad = "unknown option $s" } else { a.file = s }
@@ -94,7 +96,7 @@ fn run() -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Process, std.sys.Fs
         warn("blooddraw: could not export ${args.export}")
         return 1
     }
-    let app = App.new(move doc, args.dark)
+    let app = App.new(move doc, !args.light)
     app.glyphs = Glyphs.open(fonts)
     app.path = args.file
     app.perf.shown = args.perf || args.bench > 0
@@ -130,12 +132,12 @@ fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdi
             })
             sh.on_change { info => Msg.Window { w: info.w, h: info.h, focused: info.focused } }
             sh.every("tick", std.time.millis(500), Msg.Tick)
-            if s.bench_len > 0 { sh.frame() }
+            if s.bench_len > 0 || s.is_flowing() { sh.frame() }
         },
         { (_id: ui.app.Main, s: App, mut v: ui.View<Msg>) -> () => draw(s, mut v) },
         { (mut s: App, move m: Msg, mut c: ui.Cmds<Msg>) -> () =>
             // Buttons take the keyboard when clicked. Give it back to the canvas.
-            if m is .Tool { .. } | .Do { .. } | .Style { .. } | .Ask { .. } | .Theme | .Window { .. } { c.focus(canvas_id()) }
+            if m is .Tool { .. } | .Do { .. } | .Style { .. } | .Ask { .. } | .Theme | .ToolLock | .Frame | .Window { .. } { c.focus(canvas_id()) }
             update(mut s, move m)
         },
     ) {
@@ -162,6 +164,12 @@ fn window_loop(mut a: App, fonts: str) -> u8 needs { ui.WindowHost, std.sys.Stdi
             }
             bench_camera(mut a, done / 1000000, a.bench_len * 1000)
             a.prepare()
+            r.invalidate(ui.app.MAIN)
+        }
+        if a.is_flowing() {
+            // The first frame after a rest starts the clock, it does not jump.
+            if now - a.flow.last_ns > 100000000 && a.flow.last_ns > 0 { a.flow.last_ns = now - 8000000 }
+            let _ = a.run_flow(now)
             r.invalidate(ui.app.MAIN)
         }
         a.perf.last_ns = now

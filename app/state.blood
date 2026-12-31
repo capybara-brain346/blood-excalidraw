@@ -66,6 +66,7 @@ pub struct App {
     pub ed: blooddraw.core.Editor
     pub scene: blooddraw.core.Scene
     glyphs: Glyphs = Glyphs {}
+    flow: Flow = Flow {}
     pub look: Look
     pub dark: bool = false
     pub path: str = ""
@@ -88,7 +89,7 @@ pub struct App {
 }
 
 pub fn App.new(move doc: blooddraw.core.Doc, dark: bool) -> App {
-    let look = Look.of(dark, doc.bg)
+    let look = Look.room(dark, doc.bg)
     let ed = blooddraw.core.Editor.new(move doc)
     let a = App { ed: move ed, scene: blooddraw.core.Scene.new(), look, dark }
     a.saved = a.ed.doc.stamp
@@ -101,7 +102,7 @@ pub fn App.new(move doc: blooddraw.core.Doc, dark: bool) -> App {
 pub fn App.show(mut a: App, move doc: blooddraw.core.Doc, path: str) {
     let vw = a.ed.vw
     let vh = a.ed.vh
-    a.look = Look.of(a.dark, doc.bg)
+    a.look = Look.room(a.dark, doc.bg)
     a.ed = blooddraw.core.Editor.new(move doc)
     a.ed.vw = vw
     a.ed.vh = vh
@@ -140,6 +141,8 @@ pub fn App.prepare(mut a: App) {
 }
 
 pub fn update(mut a: App, move m: Msg) {
+    let count = a.ed.doc.els.len()
+    let drawing = a.ed.mode is .Creating { .. } | .Inking { .. } | .Pointing { .. }
     match move m {
         .Down { x, y, button, clicks, mods } => a.ed.down(pt(x, y), button, clicks, mods)
         .Move { x, y, mods } => a.ed.move_to(pt(x, y), mods)
@@ -158,7 +161,7 @@ pub fn update(mut a: App, move m: Msg) {
         .Ask { wish } => a.wishes.push(wish)
         .Theme => {
             a.dark = !a.dark
-            a.look = Look.of(a.dark, a.ed.doc.bg)
+            a.look = Look.room(a.dark, a.ed.doc.bg)
         }
         .Perf => a.perf.shown = !a.perf.shown
         .Window { w, h, focused } => {
@@ -172,6 +175,11 @@ pub fn update(mut a: App, move m: Msg) {
             if a.note != "" && std.perf.now_ns() > a.note_until { a.note = "" }
         }
         .Frame => {}
+    }
+    // A shape that the hand has just let go of is wet.
+    if drawing && a.ed.mode is .Idle && a.ed.doc.els.len() >= count && count > 0 {
+        a.flow.wet = a.ed.doc.els.len() - 1
+        a.flow.wet_ns = std.perf.now_ns()
     }
     if a.ed.doc.stamp != a.seen {
         a.seen = a.ed.doc.stamp
@@ -234,7 +242,7 @@ priv fn chord(mut a: App, ch: u32, m: blooddraw.core.Mods) {
         '[' | '{' => a.ed.run(if m.shift { .Back } else { .Backward })
         '.' => {
             a.dark = !a.dark
-            a.look = Look.of(a.dark, a.ed.doc.bg)
+            a.look = Look.room(a.dark, a.ed.doc.bg)
         }
         _ => {}
     }

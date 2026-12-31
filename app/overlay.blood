@@ -33,10 +33,32 @@ priv fn turned_quad(b: blooddraw.core.Aabb, angle: f64, cam: blooddraw.core.Came
     ]
 }
 
+/// The newest shape is still wet: light runs along its strokes, and goes as it dries.
+priv fn paint_wet<Msg>(mut k: Ink, mut v: ui.View<Msg>, a: App) {
+    let ix = a.flow.wet
+    if ix >= a.ed.doc.els.len() { return }
+    let e = a.ed.doc.els[ix]
+    if e.kind is .Text | .Other || e.slot.to_u64() >= a.scene.geos.len() { return }
+    let age = (a.flow.last_ns - std.num.min(a.flow.wet_ns, a.flow.last_ns)).to_f32() / DRY_NS.to_f32()
+    let left = std.f32.clamp(1.0 - age, 0.0, 1.0)
+    let z = a.ed.cam.zoom.to_f32()
+    let half = std.f32.max(e.stroke_width.to_f32() * z * 0.5, 0.5)
+    let m = Affine.of(e, a.ed.cam)
+    m.tx -= half * 0.45
+    m.ty -= half * 0.45
+    for s in a.scene.geos[e.slot.to_u64()].pass1 {
+        let (x0, y0) = m.at(s.x0, s.y0)
+        let (x1, y1) = m.at(s.x1, s.y1)
+        let (cx, cy) = if s.line { ((x0 + x1) * 0.5, (y0 + y1) * 0.5) } else { m.at(s.cx, s.cy) }
+        k.stroke(mut v, x0, y0, cx, cy, x1, y1, std.f32.max(s.half_w * z * 0.42, 0.4), s.line, 0u32, ui.Color.srgb(255u8, 226u8, 216u8, 0.85 * left * left))
+    }
+}
+
 pub fn paint_overlay<Msg>(mut v: ui.View<Msg>, a: App, w: f32, h: f32) {
     let ed = a.ed
     let k = Ink.open(mut v, "overlay", w, h)
     let ink = a.look.accent
+    paint_wet(mut k, mut v, a)
     let pad = blooddraw.core.FRAME_PX / ed.cam.zoom
     if ed.target is .Some(i) && i < ed.doc.els.len() {
         let b = ed.doc.els[i].local_box().grow(3.0 / ed.cam.zoom)
@@ -63,11 +85,11 @@ pub fn paint_overlay<Msg>(mut v: ui.View<Msg>, a: App, w: f32, h: f32) {
             match handle {
                 .Size { .. } => {
                     k.line(mut v, x - 0.01, y, x + 0.01, y, 10.5, ink)
-                    k.line(mut v, x - 0.01, y, x + 0.01, y, 8.0, a.look.panel)
+                    k.line(mut v, x - 0.01, y, x + 0.01, y, 8.0, a.look.fresh)
                 }
                 .Rotate | .Point { .. } => {
                     k.line(mut v, x - 0.01, y, x + 0.01, y, 11.0, ink)
-                    k.line(mut v, x - 0.01, y, x + 0.01, y, 8.4, a.look.panel)
+                    k.line(mut v, x - 0.01, y, x + 0.01, y, 8.4, a.look.fresh)
                 }
                 .Mid { .. } => k.line(mut v, x - 0.01, y, x + 0.01, y, 7.0, ink.with_alpha(0.55))
             }

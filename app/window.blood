@@ -34,6 +34,8 @@ priv fn on_canvas(move e: ui.InputEvent) -> ui.Reply<Msg> {
         .Key { key, .. } => .Send(.Key { key, mods: m })
         .KeyUp { key } => if key is .Space { .Send(.SpaceUp) } else { .Pass }
         .Text { text } => .Send(.Text { text })
+        // Something else took the keyboard. The shortcuts must go on working, so take it back.
+        .Blur => .Send(.Frame)
         _ => .Pass
     }
 }

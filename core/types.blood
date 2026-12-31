@@ -123,24 +123,43 @@ pub fn Color.css(c: Color) -> str {
     s
 }
 
-/// The color dark mode shows for `c`: CSS `invert(93%) hue-rotate(180deg)`, as Excalidraw does.
+/// The color the dark page shows for `c`.
+///
+///     pale and grey colors  --flip the lightness-->  between clot black and bone white
+///     strong colors         --keep the hue, lift-->  the same color, bright enough to read
+///
+/// Excalidraw flips every color, which makes red into pink. Here blood has to stay red.
 pub fn Color.dark(c: Color) -> Color {
     if c.a == 0 { return c }
-    let r = invert93(c.r)
-    let g = invert93(c.g)
-    let b = invert93(c.b)
-    // The hue-rotate(180deg) matrix of the CSS filter spec: cos = -1, sin = 0.
-    Color {
-        r: unit_u8(r * -0.574 + g * 1.430 + b * 0.144)
-        g: unit_u8(r * 0.426 + g * 0.430 + b * 0.144)
-        b: unit_u8(r * 0.426 + g * 1.430 + b * -0.856)
-        a: c.a
-    }
+    let r = c.r.to_f64() / 255.0
+    let g = c.g.to_f64() / 255.0
+    let b = c.b.to_f64() / 255.0
+    let high = std.f64.max(r, std.f64.max(g, b))
+    let low = std.f64.min(r, std.f64.min(g, b))
+    let strong = ramp((high - low - 0.20) / 0.12) * ramp((0.62 - low) / 0.12)
+    let grey = 1.0 - ramp((high - low - 0.03) / 0.15)
+    // Lightness turned over, hue kept.
+    let turn = 1.0 - high - low
+    let light = (1.0 - (high + low) / 2.0)
+    let lift = if high > 0.0 { std.f64.max(0.91 / high, 1.0) } else { 1.0 }
+    let m = Turn { turn, light, low, grey, strong, lift }
+    Color { r: unit_u8(m.one(r, 0.078, 0.965)), g: unit_u8(m.one(g, 0.020, 0.902)), b: unit_u8(m.one(b, 0.027, 0.859)), a: c.a }
 }
 
-priv fn invert93(v: u8) -> f64 {
-    let x = v.to_f64() / 255.0
-    0.93 - x * 0.86
+@derive(Copy)
+struct Turn { turn: f64, light: f64, low: f64, grey: f64, strong: f64, lift: f64 }
+
+/// One channel: `clot` and `bone` are its values at the two ends of the grey scale.
+priv fn Turn.one(m: Turn, x: f64, clot: f64, bone: f64) -> f64 {
+    // A pale tint gets more of its color back, or it is lost in the dark.
+    let flat = 0.07 + 0.86 * std.f64.clamp(x + m.turn, 0.0, 1.0) + (x - m.low) * 0.75 * (1.0 - m.grey)
+    let soft = flat + (clot + (bone - clot) * m.light - flat) * m.grey
+    soft + (x * m.lift - soft) * m.strong
+}
+
+priv fn ramp(t: f64) -> f64 {
+    let x = std.f64.clamp(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
 }
 
 priv fn unit_u8(v: f64) -> u8 { std.f64.round(std.f64.clamp(v, 0.0, 1.0) * 255.0).to_u8() }

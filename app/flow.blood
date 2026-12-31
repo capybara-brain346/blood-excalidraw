@@ -1,0 +1,283 @@
+/// The body of blood that the controls sit in: its shape, its shading and how it moves.
+///
+/// The model is a liquid that hangs from the top edge of the window:
+///
+///     film along the top + a swell under each bar + a sheet down the left + drips  = one body
+///     thin rim: bright red    ->    a little deeper: dark red    ->    deep core: near black
+///
+/// Light passes through thin blood and dies in deep blood. So the rim is bright, and the core,
+/// where the text sits, is dark. Nothing here is sent to the GPU as an image: it is all triangles
+/// and strokes, cut again only when a frame is drawn.
+namespace blooddraw
+
+/// Film between the bars, and depth of the swell under a bar, in points.
+priv const FILM: f32 = 8.0
+pub const BAR: f32 = 56.0
+/// How round the lower corners are.
+priv const CORNER: f32 = 24.0
+/// Width of the sheet that carries the style panel.
+pub const SHEET: f32 = 212.0
+
+/// A drop that has let go.
+@derive(Copy)
+struct Fall { x: f32, y: f32, born: u64 }
+
+/// Everything about the blood that moves. Each value runs to its target like a weight on a
+/// spring, and then no more frames are drawn.
+struct Flow {
+    last_ns: u64 = 0
+    /// The drip under the tool in use: place and speed.
+    drip: f32 = 0.0
+    drip_v: f32 = 0.0
+    /// How far down the sheet has run.
+    sheet: f32 = 0.0
+    sheet_v: f32 = 0.0
+    /// 0 to 1: the swell under a message, and the one under the frame times.
+    note: f32 = 0.0
+    perf: f32 = 0.0
+    falls: Vec<Fall> = []
+    /// The newest shape is wet for a moment: its place in the drawing, and since when.
+    wet: u64 = std.u64.MAX
+    wet_ns: u64 = 0
+}
+
+pub const DRY_NS: u64 = 1100000000
+
+priv fn spring(mut x: f32, mut v: f32, to: f32, dt: f32, k: f32, c: f32) -> bool {
+    let left = dt
+    while left > 0.0 {
+        let h = std.f32.min(left, 0.004)
+        v += (k * (to - x) - c * v) * h
+        x += v * h
+        left -= h
+    }
+    if (to - x).abs() < 0.2 && v.abs() < 3.0 {
+        x = to
+        v = 0.0
+        return false
+    }
+    true
+}
+
+priv fn ease(mut x: f32, to: f32, dt: f32) -> bool {
+    x += (to - x) * (1.0 - std.f32.exp(-dt * 13.0))
+    if (to - x).abs() < 0.004 {
+        x = to
+        return false
+    }
+    true
+}
+
+/// Moves the blood to time `now`. True while it needs another frame.
+pub fn App.run_flow(mut a: App, now: u64) -> bool {
+    let to_drip = tool_x(a)
+    let to_sheet = if wants_style(a) { sheet_depth(a) } else { 0.0 }
+    let to_note: f32 = if a.note != "" { 1.0 } else { 0.0 }
+    let to_perf: f32 = if a.perf.shown { 1.0 } else { 0.0 }
+    let first = a.flow.last_ns == 0
+    let dt = std.f32.min((now - a.flow.last_ns).to_f32() / 1000000000.0, 0.034)
+    a.flow.last_ns = now
+    if first {
+        a.flow.drip = to_drip
+        a.flow.sheet = to_sheet
+        a.flow.note = to_note
+        a.flow.perf = to_perf
+        return false
+    }
+    let more = spring(mut a.flow.drip, mut a.flow.drip_v, to_drip, dt, 260.0, 24.0)
+    if spring(mut a.flow.sheet, mut a.flow.sheet_v, to_sheet, dt, 230.0, 27.0) { more = true }
+    if ease(mut a.flow.note, to_note, dt) { more = true }
+    if ease(mut a.flow.perf, to_perf, dt) { more = true }
+    let i: u64 = 0
+    while i < a.flow.falls.len() {
+        if fall_y(a.flow.falls[i], now) > a.ed.vh.to_f32() + 40.0 { let _ = a.flow.falls.try_remove(i) } else { i += 1 }
+    }
+    if a.flow.falls.len() > 0 { more = true }
+    if a.flow.wet != std.u64.MAX {
+        if now > a.flow.wet_ns + DRY_NS || a.flow.wet >= a.ed.doc.els.len() { a.flow.wet = std.u64.MAX } else { more = true }
+    }
+    more
+}
+
+/// Whether the blood is somewhere else than it wants to be.
+pub fn App.is_flowing(a: App) -> bool {
+    let sheet = if wants_style(a) { sheet_depth(a) } else { 0.0 }
+    a.flow.last_ns == 0 || a.flow.drip != tool_x(a) || a.flow.sheet != sheet || a.flow.falls.len() > 0 || a.flow.wet != std.u64.MAX ||
+        a.flow.note != (if a.note != "" { 1.0f32 } else { 0.0 }) || a.flow.perf != (if a.perf.shown { 1.0f32 } else { 0.0 })
+}
+
+pub fn App.let_fall(mut a: App, x: f32, y: f32) { a.flow.falls.push(Fall { x, y, born: std.perf.now_ns() }) }
+
+priv fn fall_y(f: Fall, now: u64) -> f32 {
+    let t = (now - std.num.min(f.born, now)).to_f32() / 1000000000.0
+    f.y + 900.0 * t * t
+}
+
+// ---- shape ----
+
+priv fn smooth(t: f32) -> f32 {
+    let x = std.f32.clamp(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A swell from `x0` to `x1`, `depth` deep. Surface tension rounds its corners and draws the film
+/// up its sides.
+@derive(Copy)
+struct Swell { x0: f32, x1: f32, depth: f32 }
+
+priv fn Swell.at(s: Swell, x: f32, inset: f32) -> f32 {
+    let t = std.f32.min(x - s.x0, s.x1 - x) - inset
+    if t < 0.0 { return std.f32.min(s.depth * 0.5, 26.0) * std.f32.exp(t / 9.0) }
+    let r = std.f32.min(CORNER, s.depth * 0.5)
+    let gone = std.f32.max(r - t, 0.0)
+    s.depth - r + std.f32.sqrt(r * r - gone * gone)
+}
+
+/// Slow waves with no visible repeat, so no edge is a ruler line.
+priv fn wave(x: f32) -> f32 { 1.7 * std.f32.sin(x * 0.021 + 0.6) + 1.1 * std.f32.sin(x * 0.047 + 2.1) + 0.5 * std.f32.sin(x * 0.113) }
+
+/// How deep the blood is at `x`, seen `inset` points inside its skin.
+priv fn surface(s: [Swell], film: f32, x: f32, inset: f32) -> f32 {
+    let d: f32 = 0.0
+    for q in s {
+        if q.depth > 0.5 { d = std.f32.max(d, q.at(x, inset)) }
+    }
+    // Near a deep part the film counts for nothing. Far from it, it is all there is.
+    let all = std.f32.max(d, film + d * std.f32.max(1.0 - d / 40.0, 0.0))
+    all + wave(x) * smooth(all / 8.0) - inset
+}
+
+/// A hanging drip: `x`, where it leaves the body, its length and the size of its bead.
+@derive(Copy)
+struct Drip { x: f32, y: f32, len: f32, bead: f32 }
+
+/// Fills from the edge `at` to the surface, `inset` points short of it.
+priv fn fill_swells(mut k: Ink, mut v: ui.View<Msg>, s: [Swell], film: f32, w: f32, at: f32, down: bool, inset: f32, ink: ui.Color) {
+    let sign: f32 = if down { 1.0 } else { -1.0 }
+    let px: f32 = 0.0
+    let py = surface(s, film, 0.0, inset)
+    let x: f32 = 0.0
+    while x < w {
+        // Long steps where the surface is nearly straight, short ones round a corner.
+        let far = surface(s, film, x + 10.0, inset)
+        let half = surface(s, film, x + 5.0, inset)
+        let bend = (far + py - 2.0 * half).abs() + (surface(s, film, x + 2.0, inset) - py - (far - py) * 0.2).abs()
+        x = std.f32.min(x + (if bend < 0.3 { 10.0 } else { 1.0 }), w)
+        let y = surface(s, film, x, inset)
+        if y > 0.0 || py > 0.0 {
+            let a = std.f32.max(py, 0.0)
+            let b = std.f32.max(y, 0.0)
+            k.tri(mut v, (px, at), (x, at), (x, at + b * sign), ink)
+            k.tri(mut v, (px, at), (x, at + b * sign), (px, at + a * sign), ink)
+            k.line(mut v, px, at + a * sign, x, at + b * sign, 1.4, ink)
+        }
+        px = x
+        py = y
+    }
+}
+
+/// The right edge of the sheet at height `y`.
+priv fn sheet_edge(y: f32, h: f32) -> f32 {
+    let r: f32 = 26.0
+    let x = SHEET + 2.2 * std.f32.sin(y * 0.019 + 1.0) + 1.4 * std.f32.sin(y * 0.053) + 26.0 * std.f32.exp(-std.f32.max(y - BAR, 0.0) / 11.0)
+    let below = y - (h - r)
+    if below > 0.0 { x - r + std.f32.sqrt(std.f32.max(r * r - below * below, 0.0)) } else { x }
+}
+
+priv fn fill_sheet(mut k: Ink, mut v: ui.View<Msg>, h: f32, inset: f32, ink: ui.Color) {
+    let end = h - inset
+    let from = BAR * 0.5
+    if end <= from + 4.0 { return }
+    let py = from
+    let px = sheet_edge(from, h) - inset
+    while py < end {
+        let y = std.f32.min(py + (if py > h - 34.0 || py < BAR + 40.0 { 2.0 } else { 9.0 }), end)
+        let x = std.f32.max(sheet_edge(y + inset * smooth((y - h + 40.0) / 40.0), h) - inset, 0.0)
+        k.tri(mut v, (0.0, py), (px, py), (x, y), ink)
+        k.tri(mut v, (0.0, py), (x, y), (0.0, y), ink)
+        k.line(mut v, px, py, x, y, 1.4, ink)
+        px = x
+        py = y
+    }
+    k.line(mut v, 0.0, end, px, end, 1.4, ink)
+}
+
+/// A drip is a cone where it leaves the body, a neck, and a bead at the end.
+priv fn fill_drip(mut k: Ink, mut v: ui.View<Msg>, d: Drip, inset: f32, ink: ui.Color) {
+    if d.len < 2.0 { return }
+    let neck = d.bead * 0.55
+    let steps: u64 = 9
+    let py = d.y - 3.0
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let y = d.y - 3.0 + (d.len - d.bead) * t
+        // Wide at the root, narrow in the middle.
+        let half = neck * (1.0 + 2.6 * (1.0 - t) * (1.0 - t) * (1.0 - t)) - inset
+        if half > 0.2 { k.line(mut v, d.x, py, d.x, y, half * 2.0, ink) }
+        py = y
+    }
+    let r = d.bead - inset
+    if r > 0.3 { k.line(mut v, d.x, d.y + d.len - d.bead * 1.5, d.x, d.y + d.len - d.bead, r * 2.0, ink) }
+}
+
+/// The drips that always hang there. Places and lengths come from the wave, not from a clock.
+priv fn still_drips(s: [Swell], w: f32, sheet: f32, mut out: Vec<Drip>) {
+    for q in [(0.249f32, 34.0f32, 3.8f32), (0.262, 14.0, 2.6), (0.289, 8.0, 2.4), (0.402, 9.0, 2.6), (0.612, 17.0, 3.2), (0.703, 20.0, 3.0), (0.737, 58.0, 5.0), (0.748, 23.0, 3.2), (0.838, 13.0, 2.8), (0.871, 37.0, 4.2), (0.934, 16.0, 3.0), (0.968, 46.0, 4.6), (0.979, 12.0, 2.6)] {
+        let x = q.0 * w
+        if x < SHEET + 30.0 && sheet > BAR { continue }
+        out.push(Drip { x, y: surface(s, FILM, x, 0.0), len: q.1, bead: q.2 })
+    }
+    if sheet > BAR + 30.0 {
+        // Quick blood runs ahead of the sheet.
+        for q in [(31.0f32, 26.0f32, 4.0f32), (43.0, 11.0, 2.8), (108.0, 40.0, 4.8), (121.0, 15.0, 3.0), (166.0, 20.0, 3.6)] {
+            out.push(Drip { x: q.0, y: sheet, len: q.1, bead: q.2 })
+        }
+    }
+}
+
+/// Paints the whole body, layer by layer: rim, flesh, core, then the light on its wet surface.
+priv fn paint_blood(mut v: ui.View<Msg>, a: App, w: f32, h: f32) {
+    let k = a.look
+    let mid = w / 2.0
+    let top = [
+        Swell { x0: -60.0, x1: FILE_W + 14.0, depth: BAR }, Swell { x0: mid - TOOLS_W / 2.0 - 12.0, x1: mid + TOOLS_W / 2.0 + 12.0, depth: BAR + 2.0 },
+        Swell { x0: w - PERF_W - 14.0, x1: w + 60.0, depth: a.flow.perf * PERF_H },
+    ]
+    let low = [
+        Swell { x0: w - ZOOM_W - 12.0, x1: w + 60.0, depth: 50.0 },
+        Swell { x0: mid - 170.0, x1: mid + 170.0, depth: 46.0 * a.flow.note },
+    ]
+    let drips: Vec<Drip> = []
+    still_drips(top, w, a.flow.sheet, mut drips)
+    // The tool in use pulls a drip out of the bar. It gets longer and thinner when it moves fast.
+    let pull = std.f32.min(a.flow.drip_v.abs() * 0.010, 9.0)
+    drips.push(Drip { x: a.flow.drip, y: surface(top, FILM, a.flow.drip, 0.0), len: 30.0 - pull, bead: 6.0 - pull * 0.2 })
+    for (name, inset, ink) in [("rim", 0.0f32, k.rim), ("skin", 1.5, k.skin), ("flesh", 3.6, k.flesh), ("core", 7.5, k.core)] {
+        let c = Ink.open(mut v, name, w, h)
+        fill_swells(mut c, mut v, top, FILM, w, 0.0, true, inset, ink)
+        fill_swells(mut c, mut v, low, 0.0, w, h, false, inset, ink)
+        if a.flow.sheet > BAR { fill_sheet(mut c, mut v, a.flow.sheet, inset, ink) }
+        // A drip is thin, so light comes through it: it has no dark core.
+        if inset < 3.0 { for d in drips { fill_drip(mut c, mut v, d, inset * 0.8, ink) } }
+        c.close(mut v)
+    }
+    let c = Ink.open(mut v, "wet", w, h)
+    let shine = ui.Color.srgb(255u8, 214u8, 206u8, 1.0)
+    // Light from the top left: a spark on each bead and a thread down each neck.
+    for d in drips {
+        if d.bead < 2.4 || d.len < 6.0 { continue }
+        let y = d.y + d.len - d.bead
+        c.line(mut v, d.x - d.bead * 0.38, y - d.bead * 0.75, d.x - d.bead * 0.42, y - d.bead * 0.1, d.bead * 0.36, shine.with_alpha(0.75))
+        if d.len > 16.0 { c.line(mut v, d.x - d.bead * 0.2, d.y + 3.0, d.x - d.bead * 0.2, y - d.bead * 2.0, 0.9, shine.with_alpha(0.28)) }
+    }
+    for f in a.flow.falls {
+        let y = fall_y(f, a.flow.last_ns)
+        let long = std.f32.min((y - f.y) * 0.05, 14.0)
+        for (r, ink) in [(4.6f32, k.rim), (3.2, k.flesh)] {
+            c.line(mut v, f.x, y - long - 5.0, f.x, y - 2.0, r * 0.9, ink)
+            c.line(mut v, f.x, y - 0.5, f.x, y, r * 2.0, ink)
+        }
+        c.line(mut v, f.x - 1.7, y - 2.4, f.x - 1.8, y - 0.6, 1.5, shine.with_alpha(0.8))
+    }
+    c.close(mut v)
+}

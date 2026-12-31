@@ -6,38 +6,40 @@
 /// That is the only code here that depends on how `ui` stores a frame.
 namespace blooddraw
 
-/// Colors around the drawing. The drawing's own colors go through `Color.dark` in dark mode.
+/// Colors around the drawing. The drawing's own colors go through `Color.dark` on the dark page.
+///
+/// The controls are the same blood on both pages: rim, skin, flesh and core are one liquid at
+/// four depths. `accent` is serum, the yellow part of blood, so a selection shows on red ink.
 pub struct Look {
     pub dark: bool
     pub page: ui.Color
     pub grid: ui.Color
     pub accent: ui.Color
-    pub panel: ui.Color
-    pub panel_edge: ui.Color
+    pub rim: ui.Color
+    pub skin: ui.Color
+    pub flesh: ui.Color
+    pub core: ui.Color
+    pub fresh: ui.Color
     pub text: ui.Color
     pub muted: ui.Color
-    pub hover: ui.Color
-    pub active: ui.Color
 }
 
+/// The colors of a page as the file has it. Exports use this.
 pub fn Look.of(dark: bool, page: blooddraw.core.Color) -> Look {
-    if dark {
-        Look {
-            dark, page: to_ui(page.dark(), 1.0), grid: ui.Color.srgb(255u8, 255u8, 255u8, 0.10)
-            accent: ui.Color.srgb(168u8, 165u8, 255u8, 1.0), panel: ui.Color.srgb(35u8, 35u8, 41u8, 1.0)
-            panel_edge: ui.Color.srgb(62u8, 62u8, 72u8, 1.0), text: ui.Color.srgb(227u8, 227u8, 232u8, 1.0)
-            muted: ui.Color.srgb(150u8, 150u8, 162u8, 1.0), hover: ui.Color.srgb(49u8, 48u8, 60u8, 1.0)
-            active: ui.Color.srgb(64u8, 62u8, 106u8, 1.0)
-        }
-    } else {
-        Look {
-            dark, page: to_ui(page, 1.0), grid: ui.Color.srgb(0u8, 0u8, 0u8, 0.13)
-            accent: ui.Color.srgb(105u8, 101u8, 219u8, 1.0), panel: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
-            panel_edge: ui.Color.srgb(222u8, 222u8, 230u8, 1.0), text: ui.Color.srgb(27u8, 27u8, 31u8, 1.0)
-            muted: ui.Color.srgb(110u8, 110u8, 122u8, 1.0), hover: ui.Color.srgb(241u8, 240u8, 255u8, 1.0)
-            active: ui.Color.srgb(224u8, 223u8, 255u8, 1.0)
-        }
+    Look {
+        dark, page: to_ui(if dark { page.dark() } else { page }, 1.0)
+        grid: if dark { ui.Color.srgb(255u8, 92u8, 92u8, 0.17) } else { ui.Color.srgb(120u8, 20u8, 20u8, 0.20) }
+        accent: if dark { ui.Color.srgb(240u8, 196u8, 108u8, 1.0) } else { ui.Color.srgb(176u8, 112u8, 10u8, 1.0) }
+        rim: ui.Color.srgb(196u8, 16u8, 32u8, 1.0), skin: ui.Color.srgb(158u8, 10u8, 25u8, 1.0), flesh: ui.Color.srgb(112u8, 5u8, 17u8, 1.0), core: ui.Color.srgb(74u8, 2u8, 11u8, 1.0)
+        fresh: ui.Color.srgb(224u8, 22u8, 40u8, 1.0), text: ui.Color.srgb(250u8, 231u8, 222u8, 1.0), muted: ui.Color.srgb(222u8, 152u8, 146u8, 1.0)
     }
+}
+
+/// The colors in the window: white paper is shown as gauze.
+pub fn Look.room(dark: bool, page: blooddraw.core.Color) -> Look {
+    let k = Look.of(dark, page)
+    if !dark && page == blooddraw.core.Color.rgb(0xffffff) { k.page = ui.Color.srgb(244u8, 236u8, 226u8, 1.0) }
+    k
 }
 
 pub fn to_ui(c: blooddraw.core.Color, alpha: f32) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, c.a.to_f32() / 255.0 * alpha) }
