@@ -32,7 +32,7 @@ priv fn render(doc: blooddraw.core.Doc, o: blooddraw.core.ExportOptions, fonts: 
     let cam = blooddraw.core.Camera { x: b.x0, y: b.y0, zoom }
     let scene = blooddraw.core.Scene.new()
     scene.prepare(mut d, cam, w, h)
-    g.prepare(d, scene)
+    g.prepare(d, scene, cam.zoom)
     let page = d.bg
     let shot = Shot { doc: move d, glyphs: move g, scene: move scene, cam, w: w.to_f32(), h: h.to_f32(), look: Look.of(o.dark, page), background: o.background }
     let sh = ui.Window.open(shot.w, shot.h, "BloodDraw export", if o.dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})

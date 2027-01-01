@@ -147,7 +147,7 @@ pub fn App.prepare(mut a: App) {
     let t0 = std.perf.now_ns()
     a.picks = a.ed.picked()
     a.scene.prepare(mut a.ed.doc, a.ed.cam, a.ed.vw, a.ed.vh)
-    a.glyphs.prepare(a.ed.doc, a.scene)
+    a.glyphs.prepare(a.ed.doc, a.scene, a.ed.cam.zoom)
     a.perf.prepare_ms = (std.perf.now_ns() - t0).to_f64() / 1000000.0
 }
 

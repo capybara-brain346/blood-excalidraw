@@ -248,7 +248,7 @@ pub fn paint_scene<Msg>(
                     let ink = Ink.open(mut v, "turned", w, h)
                     for i in from..to {
                         let ix = s.items[i].ix.to_u64()
-                        if d.els[ix].kind is .Text && d.els[ix].angle != 0.0 && !(s.items[i].detail is .Dot) { paint_turned_text(mut ink, mut v, d.els[ix], g, cam, look) }
+                        if d.els[ix].kind is .Text && d.els[ix].angle != 0.0 && !(s.items[i].detail is .Dot) { paint_turned_text(mut ink, mut v, d.els[ix], g, cam, look, w, h) }
                     }
                     ink.close(mut v)
                 }
@@ -372,11 +372,12 @@ priv fn paint_text<Msg>(mut v: ui.View<Msg>, e: blooddraw.core.Element, cam: blo
 }
 
 /// Turned text, letter by letter, as triangles.
-priv fn paint_turned_text<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Element, g: Glyphs, cam: blooddraw.core.Camera, look: Look) {
+priv fn paint_turned_text<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.core.Element, g: Glyphs, cam: blooddraw.core.Camera, look: Look, w: f32, h: f32) {
     let face = blooddraw.core.Face.of(e.font_family)
     let color = to_ui(if look.dark { e.stroke.dark() } else { e.stroke }, (e.opacity / 100.0).to_f32())
     let m = Affine.of(e, cam)
     let size = e.font_size
+    let level = glyph_level(size * cam.zoom)
     let y = blooddraw.core.baseline_ems(face, e.line_height) * size
     let at: u64 = 0
     while at <= e.text.len() {
@@ -389,19 +390,27 @@ priv fn paint_turned_text<Msg>(mut k: Ink, mut v: ui.View<Msg>, e: blooddraw.cor
         }
         while at < end {
             let (cp, next) = blooddraw.core.char_at(e.text, at)
-            if g.find(face, cp) is .Some(ix) {
-                for t in g.letters[ix].tris {
-                    k.tri(
-                        mut v, m.at((x + t.a.x * size).to_f32(), (y + t.a.y * size).to_f32()), m.at((x + t.b.x * size).to_f32(), (y + t.b.y * size).to_f32())
-                        m.at((x + t.c.x * size).to_f32(), (y + t.c.y * size).to_f32()), color,
-                    )
-                }
-                // Triangles have hard edges. A hairline on the outline smooths them.
-                if color.a >= 1.0 {
-                    for q in g.letters[ix].sides {
-                        let (x0, y0) = m.at((x + q.x0 * size).to_f32(), (y + q.y0 * size).to_f32())
-                        let (x1, y1) = m.at((x + q.x1 * size).to_f32(), (y + q.y1 * size).to_f32())
-                        k.stroke(mut v, x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1, 0.25, true, 0u32, color)
+            if g.find(face, cp, level) is .Some(ix) {
+                let l = g.letters[ix]
+                let (px, py) = m.at((x + (l.x0 + l.x1) * 0.5 * size).to_f32(), (y + (l.y0 + l.y1) * 0.5 * size).to_f32())
+                let hx = ((l.x1 - l.x0) * 0.5 * size).to_f32()
+                let hy = ((l.y1 - l.y0) * 0.5 * size).to_f32()
+                let rx = m.a.abs() * hx + m.b.abs() * hy
+                let ry = m.b.abs() * hx + m.a.abs() * hy
+                if !(px + rx < -2.0 || px - rx > w + 2.0 || py + ry < -2.0 || py - ry > h + 2.0) {
+                    for t in l.tris {
+                        k.tri(
+                            mut v, m.at((x + t.a.x * size).to_f32(), (y + t.a.y * size).to_f32()), m.at((x + t.b.x * size).to_f32(), (y + t.b.y * size).to_f32())
+                            m.at((x + t.c.x * size).to_f32(), (y + t.c.y * size).to_f32()), color,
+                        )
+                    }
+                    // Triangles have hard edges. A hairline on the outline smooths them.
+                    if color.a >= 1.0 {
+                        for q in l.sides {
+                            let (x0, y0) = m.at((x + q.x0 * size).to_f32(), (y + q.y0 * size).to_f32())
+                            let (x1, y1) = m.at((x + q.x1 * size).to_f32(), (y + q.y1 * size).to_f32())
+                            k.stroke(mut v, x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1, 0.25, true, 0u32, color)
+                        }
                     }
                 }
             }
